@@ -13,7 +13,7 @@ Read [README.md](README.md) (Setup, Risks & Privacy, Troubleshooting) before you
 
 ### Ground rules
 
-- **Keep secrets out of your transcript.** Never print, read aloud, copy, log, or commit the client secret, a pairing code, or the contents of the data directory (`config.json`, `config.json.v1.bak`, `tokens.json`, `state.json`, `runtime.token`). This is why the owner runs `init` and `pair` themselves.
+- **Keep secrets out of your transcript.** Never print, read aloud, copy, log, or commit the client secret, a pairing code, or the contents of the data directory (`config.json`, `config.json.v1.bak`, `tokens.json`, `state.json`, `runtime.token`, `client-secret.txt`). Run `init` only with `--non-interactive`, which saves the client secret to `client-secret.txt` instead of printing it, and never open that file. The owner runs `pair` themselves.
 - **Never expose the admin port** (default `18444`) to the internet. Forward only the public port (default `18443`).
 - **Least privilege by default.** Use `workspace-only` with `files-only` or `read-only`. Choose `full-pc`, the `full` tool profile, or `allowShellInWorkspaceOnly` only if the owner explicitly asks for it after reading the risks.
 - **Do not loosen protections to make something work.** Do not edit deny rules, ACLs, or `clientSecretHash` by hand.
@@ -40,7 +40,8 @@ Ask for all of these before running anything that changes the system. Point the 
 | Install missing prerequisites | Agent, after the owner approves | `winget install --id OpenJS.NodeJS.LTS` (confirm it is v26+), `Git.Git`, `tailscale.tailscale`, `Cloudflare.cloudflared`, `BurntSushi.ripgrep.MSVC` |
 | Clone and build | Agent | See the commands below |
 | Set `GEMINI_PC_BRIDGE_HOME` (custom data directory only) | Agent | Before `init`; see README Step 1 |
-| Run `node dist\cli.js init` | **Owner**, in their own terminal | It is interactive and shows the client secret once. Give the owner the answers you agreed on (README Step 1 lists the prompts) |
+| Run `node dist\cli.js init --non-interactive …` | Agent | Use the values you agreed on (`init --help` lists the options). Exit code `2` means invalid options and nothing was written. Never run `init` without `--non-interactive`: the wizard prints the secret |
+| Copy the client secret into Gemini | **Owner** | Opens `client-secret.txt` in the data directory during Gemini Web registration, then deletes it |
 | Expose, `tailscale` mode | Agent runs `scripts\expose.ps1`; **owner** allows Funnel in the Tailscale admin console if asked | README Step 2, Option B |
 | Expose, `public-https` mode | **Owner** signs in to Cloudflare or sets up the proxy; agent may write the config files with approval | README Step 2, Option A |
 | Start (autostart) | Agent | `scripts\install-task.ps1` |
@@ -56,7 +57,7 @@ git clone https://github.com/yaka-orf/gemini-pc-bridge.git
 cd gemini-pc-bridge
 npm ci
 npm run build
-# Stop here. Ask the owner to run `node dist\cli.js init` in their own terminal, then continue.
+node dist\cli.js init --non-interactive --mode public-https --public-url https://bridge.example.com --workspace D:\src\my-app   # use the agreed values
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\expose.ps1        # tailscale mode only
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install-task.ps1  # if the owner wants autostart
 node dist\cli.js status
@@ -81,7 +82,7 @@ When you finish, report:
 - the admin UI URL (`http://127.0.0.1:18444/admin` in `public-https` mode, or the tailnet `:9443/admin` URL in `tailscale` mode);
 - whether autostart is registered;
 - the `doctor` result, including any `WARN` lines;
-- the steps the owner still has to do (`init`, `pair`, Gemini Web registration);
+- the steps the owner still has to do (`pair` in `public-https` mode, Gemini Web registration with the secret from `client-secret.txt`, then deleting that file);
 - how to stop it: `node dist\cli.js pause` (all tool calls), `node dist\cli.js revoke-all` (all connections), and the README's **Uninstall** section.
 
 ## Part 2: Developing this repository

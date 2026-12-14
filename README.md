@@ -59,7 +59,7 @@ Owner Device ──tailnet▶ Tailscale Serve (:9443) ────────�
 Setup has four steps: **install and initialize → expose the public port (pick one mode) → start the bridge → connect in Gemini Web**.
 
 > [!TIP]
-> Asking an AI coding agent to install this for you? Point it to [AGENTS.md](AGENTS.md). It lists which steps the agent may run and which ones you must do yourself, such as `init` (which shows the client secret) and the Gemini Web registration.
+> Asking an AI coding agent to install this for you? Point it to [AGENTS.md](AGENTS.md). It lists which steps the agent may run and which ones you must do yourself, such as copying the client secret into Gemini and the Gemini Web registration.
 
 ### Step 1: Install and Initialize
 
@@ -89,6 +89,14 @@ At the end, `init` prints the **MCP Server URL**, **Client ID**, and **Client Se
 
 > [!IMPORTANT]
 > The client secret is shown **only once**. Store it in a password manager. If you lose it, run `node dist\cli.js setup --rotate-secret` to issue a new one. This revokes all existing connections, so reconnect Gemini with the new secret afterwards.
+
+**Non-interactive setup** (for scripts and AI agents): pass the answers as options instead. The client secret is then saved to `client-secret.txt` in the data directory instead of being printed. Open it when you reach Step 4, paste the secret into Gemini, and delete the file.
+
+```powershell
+node dist\cli.js init --non-interactive --mode public-https --public-url https://bridge.example.com --workspace D:\src\my-app
+```
+
+Run `node dist\cli.js init --help` for all options (`tailscale` mode also needs `--admin-url` and `--tailscale-login`). If an option is missing or invalid, `init` lists every problem and exits with code `2` without writing anything.
 
 **Data directory**: Configuration, tokens, and audit logs are stored in `%LOCALAPPDATA%\gemini-pc-bridge`. To use another location, set the `GEMINI_PC_BRIDGE_HOME` user environment variable **before** running `init`. All CLI commands and `install-task.ps1` follow it.
 
@@ -211,7 +219,7 @@ node dist\cli.js doctor
 3. In the **Connect to MCP server** dialog, expand **More settings**, fill in the values printed by `init`, and click **Next**:
    - **MCP server URL**: the `MCP Server URL` (ends with `/mcp`, e.g. `https://bridge.example.com/mcp`)
    - **Client ID**: the `Client ID`
-   - **Client Secret**: the `Client Secret`
+   - **Client Secret**: the `Client Secret` (after `init --non-interactive`, copy it from `client-secret.txt` in the data directory, then delete that file)
 
    <img src="docs/images/gemini-mcp-connect.png" alt="Gemini Web Connect to MCP server dialog with URL, Client ID, and Client Secret fields" width="420">
 
@@ -309,7 +317,7 @@ Inspect my-app-task with inspect_workspace, follow AGENTS.md, fix issue XXX, and
 
 | Command | Description |
 |---|---|
-| `init` | Interactive setup wizard (creates v2 `config.json`) |
+| `init [--non-interactive …]` | Interactive setup wizard, or non-interactive setup with options (`init --help`); creates v2 `config.json` |
 | `serve [--data-dir <path>]` | Run the bridge in the foreground |
 | `doctor` | 7-point diagnostics (Node, config, ACL, ports, metadata, exposure, `rg`) |
 | `pair [minutes]` | Open `public-https` `/authorize` with a 120-bit pairing code (1–30 min) |

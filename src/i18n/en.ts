@@ -133,7 +133,7 @@ export const en = {
   'cli.listenEndpoint': '127.0.0.1:{port} {state}',
   'cli.usage': [
     `usage: ${CLI_COMMAND} <command>`,
-    '  init                     Interactive setup wizard (creates v2 config.json)',
+    '  init [--non-interactive …] Setup wizard; init --help lists the non-interactive options',
     '  serve [--data-dir <dir>] Run the bridge in the foreground',
     '  doctor                   Run 7-point environment and exposure diagnostics',
     '  pair [minutes]           Open public-https /authorize pairing window (1-30 min, default 10)',

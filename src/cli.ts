@@ -85,7 +85,7 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
     case 'serve':
       return serveCmd(dataDir, rest, loc, io);
     case 'init':
-      return runInit({ dataDir, io, defaultProbePort: probeTcpPort });
+      return runInit({ dataDir, io, defaultProbePort: probeTcpPort, args: rest });
     case 'doctor':
       return runDoctor(dataDir, io.out, io.probePort ?? probeTcpPort, io.doctorDeps);
     case 'pair':

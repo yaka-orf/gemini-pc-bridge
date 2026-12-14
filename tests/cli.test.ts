@@ -100,6 +100,18 @@ test('help/usage は node dist\\cli.js を案内する', async () => {
   expect(out).not.toContain('gemini-pc-bridge ');
 });
 
+test('runCli(["init", "--non-interactive", ...]) が引数を init に渡す', async () => {
+  const ws = join(tempDir('gpb-cli-ni-'), 'repo');
+  mkdirSync(ws, { recursive: true });
+  const code = await runCli(['init', '--non-interactive', '--public-url', 'https://bridge.example.com', '--workspace', ws], {
+    ...io(),
+    probePort: async () => false,
+    checkCommand: () => true,
+  });
+  expect(code).toBe(0);
+  expect(existsSync(join(home, 'client-secret.txt'))).toBe(true);
+});
+
 test('未設定時は node dist\\cli.js init を案内する', async () => {
   expect(await runCli(['status'], io())).toBe(1);
   expect(lines.join('\n')).toContain('node dist\\cli.js init');

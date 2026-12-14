@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, statSync, writeFileSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import {
@@ -19,6 +19,10 @@ import { detectCliLocale, type Locale } from '../i18n/index.js';
 import { restrictDirAcl } from '../platform/acl.js';
 import { openRuntime } from '../runtime.js';
 import { CLI_COMMAND } from './command.js';
+import { initHelpText, isValidHttpsUrl, parseInitArgs, type InitAnswers } from './init-args.js';
+
+/** Written in the data directory by `init --non-interactive` instead of printing the client secret. */
+export const CLIENT_SECRET_FILE = 'client-secret.txt';
 
 const INSTALL_TASK_COMMAND = 'powershell -NoProfile -ExecutionPolicy Bypass -File .\\scripts\\install-task.ps1';
 
@@ -37,6 +41,8 @@ export interface InitOptions {
   env?: NodeJS.ProcessEnv;
   systemLocale?: string;
   nodeVersion?: string;
+  /** Arguments after `init`; empty runs the interactive wizard. */
+  args?: string[];
 }
 
 function defaultCheckCommand(cmd: string): boolean {
@@ -56,15 +62,6 @@ function parseNodeMajor(ver: string): number {
   return m ? Number.parseInt(m[1]!, 10) : 0;
 }
 
-function isValidHttpsUrl(raw: string): boolean {
-  try {
-    const u = new URL(raw);
-    return u.protocol === 'https:' && Boolean(u.hostname);
-  } catch {
-    return false;
-  }
-}
-
 function uniqueWorkspaceName(wsPath: string, existing: WorkspaceEntry[]): string {
   const rawBase = basename(wsPath).replace(/\s+/g, '-') || 'workspace';
   const taken = new Set(existing.map((w) => w.name.toLowerCase()));
@@ -78,10 +75,18 @@ export async function runInit(opts: InitOptions): Promise<number> {
   const { dataDir, io } = opts;
   const initialLocale = detectCliLocale(opts.env ?? process.env, opts.systemLocale);
   const configPath = join(dataDir, CONFIG_FILE);
+  const parsed = parseInitArgs(opts.args ?? [], initialLocale);
+  if (parsed.kind === 'help') {
+    io.out(initHelpText(parsed.locale));
+    return 0;
+  }
+  // --lang applies from the first line in non-interactive mode; the wizard asks for it later.
+  const outLocale: Locale =
+    parsed.kind === 'answers' ? parsed.answers.locale : parsed.kind === 'error' ? parsed.locale : initialLocale;
 
   if (existsSync(configPath)) {
     io.out(
-      initialLocale === 'ja'
+      outLocale === 'ja'
         ? `すでに設定ファイルが存在します: ${configPath}（上書きは行いません）`
         : `Configuration file already exists: ${configPath} (refusing to overwrite)`,
     );
@@ -104,10 +109,24 @@ export async function runInit(opts: InitOptions): Promise<number> {
     const nodeOk = parseNodeMajor(nodeVer) >= 26;
     const envTools = ['rg', 'git', 'tailscale', 'cloudflared'].map((c) => `${c}=${checkCmd(c) ? 'ok' : 'missing'}`);
     io.out(
-      initialLocale === 'ja'
+      outLocale === 'ja'
         ? `環境検出: Node.js v${nodeVer.replace(/^v/, '')} (${nodeOk ? 'ok' : '要 v26+'}), ${envTools.join(', ')}`
         : `Environment: Node.js v${nodeVer.replace(/^v/, '')} (${nodeOk ? 'ok' : 'requires v26+'}), ${envTools.join(', ')}`,
     );
+
+    if (parsed.kind === 'error') {
+      printInputErrors(io, parsed.locale, parsed.errors);
+      return 2;
+    }
+    if (parsed.kind === 'answers') {
+      const answers: InitAnswers = { ...parsed.answers, workspacePaths: parsed.answers.workspacePaths.map((p) => resolve(p)) };
+      const errors = await checkLocalResources(answers, probe);
+      if (errors.length > 0) {
+        printInputErrors(io, answers.locale, errors);
+        return 2;
+      }
+      return finishInit(dataDir, io, answers, true);
+    }
 
     // 2. Language selection
     let locale: Locale = initialLocale;
@@ -311,64 +330,138 @@ export async function runInit(opts: InitOptions): Promise<number> {
     const publicPort = await askPort('公開側ローカルポート', 'Public local port', 18443);
     const adminPort = await askPort('管理側ローカルポート', 'Admin local port', 18444, publicPort);
 
-    // 8. Validate, ACL, save
-    const secret = randomToken(32);
-    const clientId = `gpb-${randomToken(12)}`;
-    const exposure: ExposureConfigV2 =
-      mode === 'tailscale'
-        ? { mode: 'tailscale', publicBaseUrl, adminBaseUrl, publicPort, adminPort, allowedTailscaleLogin }
-        : { mode: 'public-https', publicBaseUrl, publicPort, adminPort };
-
-    const cfg: BridgeConfigV2 = {
-      schemaVersion: 2,
+    // 8-9. Save, then print the credentials and next steps
+    return finishInit(
       dataDir,
-      locale,
-      exposure,
-      security: {
+      io,
+      {
+        locale,
+        mode,
+        publicBaseUrl,
+        adminBaseUrl,
+        allowedTailscaleLogin,
         accessMode,
+        workspacePaths: workspaces.map((w) => w.path),
         toolProfile,
-        ...(allowShellInWorkspaceOnly ? { allowShellInWorkspaceOnly: true } : {}),
-        disabledTools: accessMode === 'workspace-only' ? ['list_skills'] : [],
-        extraDeniedPaths: [],
-        extraDeniedPatterns: [],
+        allowShellInWorkspaceOnly: allowShellInWorkspaceOnly === true,
+        publicPort,
+        adminPort,
       },
-      features: {},
-      clientId,
-      clientSecretHash: sha256Hex(secret),
-      accessTokenTtlSec: 3600,
-      authCodeTtlSec: 300,
-      refreshIdleDays: DEFAULT_REFRESH_IDLE_DAYS,
-      auditRetentionDays: DEFAULT_AUDIT_RETENTION_DAYS,
-      workspaces,
-    };
-
-    validateStartupConfig(cfg);
-    mkdirSync(dataDir, { recursive: true });
-    (io.restrictAcl ?? restrictDirAcl)(dataDir);
-    saveConfigV2(cfg);
-    openRuntime(dataDir).audit.append({ listener: 'cli', event: 'init', ok: true, detail: `mode=${mode} access=${accessMode} profile=${toolProfile}` });
-
-    // 9. Print credentials and next steps
-    io.out(
-      ja
-        ? '初期設定が完了しました。シークレットはこの画面に一度だけ表示されます。'
-        : 'Initialization complete. The client secret is shown only once:',
+      false,
     );
-    io.out(ja ? `MCP サーバーの URL: ${publicBaseUrl}/mcp` : `MCP Server URL: ${publicBaseUrl}/mcp`);
-    io.out(ja ? `クライアント ID: ${clientId}` : `Client ID: ${clientId}`);
-    io.out(ja ? `クライアント シークレット: ${secret}` : `Client Secret: ${secret}`);
-    io.out(
-      ja
-        ? `管理画面: ${mode === 'tailscale' ? `${adminBaseUrl}/admin` : `http://127.0.0.1:${adminPort}/admin`}`
-        : `Admin UI: ${mode === 'tailscale' ? `${adminBaseUrl}/admin` : `http://127.0.0.1:${adminPort}/admin`}`,
-    );
-    io.out(
-      ja
-        ? `常駐登録: ${INSTALL_TASK_COMMAND}（手動起動: ${CLI_COMMAND} serve）`
-        : `Autostart setup: ${INSTALL_TASK_COMMAND} (or run manually: ${CLI_COMMAND} serve)`,
-    );
-    return 0;
   } finally {
     rl?.close();
   }
+}
+
+function printInputErrors(io: InitIo, locale: Locale, errors: string[]): void {
+  const ja = locale === 'ja';
+  io.out(ja ? '入力に問題があるため、設定は作成していません:' : 'Not initialized because of the following problems:');
+  for (const e of errors) io.out(`  - ${e}`);
+  io.out(ja ? `オプションの一覧: ${CLI_COMMAND} init --help` : `See ${CLI_COMMAND} init --help for the options.`);
+}
+
+/** Checks what the flag parser cannot: workspace folders exist and local ports are free. */
+async function checkLocalResources(a: InitAnswers, probe: (host: string, port: number) => Promise<boolean>): Promise<string[]> {
+  const ja = a.locale === 'ja';
+  const errors: string[] = [];
+  for (const p of a.workspacePaths) {
+    if (!existsSync(p) || !statSync(p).isDirectory()) {
+      errors.push(ja ? `--workspace のフォルダーが存在しません: ${p}` : `--workspace directory does not exist: ${p}`);
+    }
+  }
+  for (const [flag, port] of [['--public-port', a.publicPort], ['--admin-port', a.adminPort]] as const) {
+    if (await probe('127.0.0.1', port)) {
+      errors.push(ja ? `127.0.0.1:${port} は既に使用中です（${flag}）。` : `127.0.0.1:${port} is already in use (${flag}).`);
+    }
+  }
+  return errors;
+}
+
+/**
+ * Builds, validates, and saves the config, then prints the next steps.
+ * With secretToFile the client secret goes to CLIENT_SECRET_FILE instead of the output.
+ */
+function finishInit(dataDir: string, io: InitIo, a: InitAnswers, secretToFile: boolean): number {
+  const ja = a.locale === 'ja';
+  const secret = randomToken(32);
+  const clientId = `gpb-${randomToken(12)}`;
+  const workspaces: WorkspaceEntry[] = [];
+  for (const path of a.workspacePaths) workspaces.push({ name: uniqueWorkspaceName(path, workspaces), path });
+  const exposure: ExposureConfigV2 =
+    a.mode === 'tailscale'
+      ? {
+          mode: 'tailscale',
+          publicBaseUrl: a.publicBaseUrl,
+          adminBaseUrl: a.adminBaseUrl,
+          publicPort: a.publicPort,
+          adminPort: a.adminPort,
+          allowedTailscaleLogin: a.allowedTailscaleLogin,
+        }
+      : { mode: 'public-https', publicBaseUrl: a.publicBaseUrl, publicPort: a.publicPort, adminPort: a.adminPort };
+
+  const cfg: BridgeConfigV2 = {
+    schemaVersion: 2,
+    dataDir,
+    locale: a.locale,
+    exposure,
+    security: {
+      accessMode: a.accessMode,
+      toolProfile: a.toolProfile,
+      ...(a.allowShellInWorkspaceOnly ? { allowShellInWorkspaceOnly: true } : {}),
+      disabledTools: a.accessMode === 'workspace-only' ? ['list_skills'] : [],
+      extraDeniedPaths: [],
+      extraDeniedPatterns: [],
+    },
+    features: {},
+    clientId,
+    clientSecretHash: sha256Hex(secret),
+    accessTokenTtlSec: 3600,
+    authCodeTtlSec: 300,
+    refreshIdleDays: DEFAULT_REFRESH_IDLE_DAYS,
+    auditRetentionDays: DEFAULT_AUDIT_RETENTION_DAYS,
+    workspaces,
+  };
+
+  validateStartupConfig(cfg);
+  mkdirSync(dataDir, { recursive: true });
+  (io.restrictAcl ?? restrictDirAcl)(dataDir);
+
+  const mcpUrlLine = ja ? `MCP サーバーの URL: ${a.publicBaseUrl}/mcp` : `MCP Server URL: ${a.publicBaseUrl}/mcp`;
+  const clientIdLine = ja ? `クライアント ID: ${clientId}` : `Client ID: ${clientId}`;
+  const secretLine = ja ? `クライアント シークレット: ${secret}` : `Client Secret: ${secret}`;
+  const secretPath = join(dataDir, CLIENT_SECRET_FILE);
+  // Written before config.json, so a saved config never lacks a retrievable secret.
+  if (secretToFile) writeFileSync(secretPath, `${[mcpUrlLine, clientIdLine, secretLine].join('\r\n')}\r\n`, { encoding: 'utf8', mode: 0o600 });
+  saveConfigV2(cfg);
+  openRuntime(dataDir).audit.append({
+    listener: 'cli',
+    event: 'init',
+    ok: true,
+    detail: `mode=${a.mode} access=${a.accessMode} profile=${a.toolProfile}${secretToFile ? ' non-interactive' : ''}`,
+  });
+
+  if (secretToFile) {
+    io.out(ja ? '初期設定が完了しました。' : 'Initialization complete.');
+    io.out(mcpUrlLine);
+    io.out(clientIdLine);
+    io.out(
+      ja
+        ? `クライアント シークレットを ${secretPath} に保存しました（本人のみ読み取り可）。Gemini に貼り付けたら、このファイルを削除してください。`
+        : `Client secret saved to ${secretPath} (readable only by you). Paste it into Gemini, then delete the file.`,
+    );
+  } else {
+    io.out(ja ? '初期設定が完了しました。シークレットはこの画面に一度だけ表示されます。' : 'Initialization complete. The client secret is shown only once:');
+    io.out(mcpUrlLine);
+    io.out(clientIdLine);
+    io.out(secretLine);
+  }
+  const adminUrl = a.mode === 'tailscale' ? `${a.adminBaseUrl}/admin` : `http://127.0.0.1:${a.adminPort}/admin`;
+  io.out(ja ? `管理画面: ${adminUrl}` : `Admin UI: ${adminUrl}`);
+  io.out(
+    ja
+      ? `常駐登録: ${INSTALL_TASK_COMMAND}（手動起動: ${CLI_COMMAND} serve）`
+      : `Autostart setup: ${INSTALL_TASK_COMMAND} (or run manually: ${CLI_COMMAND} serve)`,
+  );
+  return 0;
 }

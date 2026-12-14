@@ -38,6 +38,7 @@ describe('既定の読み取り制限', () => {
     'D:\\x\\id_ed25519',
     'C:\\TestBridgeData\\tokens.json',
     'C:\\TestBridgeData\\config.json',
+    'C:\\TestBridgeData\\client-secret.txt',
     'C:\\Users\\u\\Documents\\..\\.ssh\\id_rsa',
     'C:\\Users\\u\\.ssh',
     // ローカルのドライブ文字以外（共有・管理共有・デバイス名前空間）は一律で拒否

@@ -41,7 +41,7 @@ const LOCAL_APPDATA_ENTRIES = [
 ];
 const LOCAL_APPDATA_PREFIX_ENTRIES = ['Packages\\TheBrowserCompany.Arc'];
 const APPDATA_ENTRIES = ['Mozilla\\Firefox\\Profiles', 'Opera Software', 'gcloud', 'Microsoft\\Credentials', 'Microsoft\\Protect', 'Bitwarden', 'GitHub CLI'];
-const DATA_DIR_ENTRIES = ['config.json', 'tokens.json', 'state.json', 'runtime.token', 'config.json.v1.bak'];
+const DATA_DIR_ENTRIES = ['config.json', 'tokens.json', 'state.json', 'runtime.token', 'config.json.v1.bak', 'client-secret.txt'];
 const NAME_PATTERNS = [
   /^\.env/i,
   /\.env$/i,

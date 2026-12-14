@@ -59,7 +59,7 @@ Gemini Web ──HTTPS──▶ Tailscale Funnel (:8443) ───────�
 導入は **インストールと初期設定 → 公開ポートの公開（方式を 1 つ選択）→ ブリッジの起動 → Gemini Web での登録** の 4 段階です。
 
 > [!TIP]
-> AI コーディングエージェントに導入を任せる場合は、[AGENTS.md](AGENTS.md) を読ませてください。エージェントが実行してよい手順と、持ち主が自分で行う手順（クライアント シークレットが表示される `init` や Gemini Web での登録など）を分けて記載しています。
+> AI コーディングエージェントに導入を任せる場合は、[AGENTS.md](AGENTS.md) を読ませてください。エージェントが実行してよい手順と、持ち主が自分で行う手順（クライアント シークレットを Gemini に貼り付ける作業や Gemini Web での登録など）を分けて記載しています。
 
 ### 手順 1: インストールと初期設定
 
@@ -89,6 +89,14 @@ node dist\cli.js init
 
 > [!IMPORTANT]
 > クライアント シークレットは **1 回しか表示されません**。パスワードマネージャーなどに保管してください。紛失した場合は `node dist\cli.js setup --rotate-secret` で再発行できます。再発行すると既存の接続はすべて失効するため、新しいシークレットで Gemini 側の接続をやり直してください。
+
+**対話なしの初期設定**（スクリプトや AI エージェント向け）: 質問への回答をオプションで渡します。この場合、クライアント シークレットは画面に表示されず、データディレクトリの `client-secret.txt` に保存されます。手順 4 でこのファイルを開いてシークレットを Gemini に貼り付け、貼り付けたらファイルを削除してください。
+
+```powershell
+node dist\cli.js init --non-interactive --mode public-https --public-url https://bridge.example.com --workspace D:\src\my-app
+```
+
+オプションの一覧は `node dist\cli.js init --help` で確認できます（`tailscale` モードでは `--admin-url` と `--tailscale-login` も必要です）。オプションの不足や誤りがあると、`init` は問題をすべて表示し、何も書き込まずに終了コード `2` で終わります。
 
 **データディレクトリ**: 設定・トークン・監査ログは `%LOCALAPPDATA%\gemini-pc-bridge` に保存されます。別の場所を使う場合は、`init` を実行する **前に** ユーザー環境変数 `GEMINI_PC_BRIDGE_HOME` を設定してください。CLI の全コマンドと `install-task.ps1` がこの変数に従います。
 
@@ -209,7 +217,7 @@ node dist\cli.js doctor
 3. **「MCP サーバーに接続」** ダイアログで **「その他の設定」** を展開し、`init` が表示した値を入力して **「次へ」** をクリックします。
    - **MCP サーバーの URL**: 表示された「MCP サーバーの URL」（末尾が `/mcp`。例: `https://bridge.example.com/mcp`）
    - **クライアント ID**: 表示された「クライアント ID」
-   - **クライアント シークレット**: 表示された「クライアント シークレット」
+   - **クライアント シークレット**: 表示された「クライアント シークレット」（`init --non-interactive` の場合は、データディレクトリの `client-secret.txt` からコピーし、貼り付けたらそのファイルを削除します）
 
    <img src="docs/images/gemini-mcp-connect.png" alt="Gemini Web の「MCP サーバーに接続」入力ダイアログ" width="420">
 
@@ -307,7 +315,7 @@ my-app-task ワークスペースを inspect_workspace で確認し、AGENTS.md 
 
 | コマンド | 説明 |
 |---|---|
-| `init` | 対話式セットアップウィザード（v2 `config.json` 生成） |
+| `init [--non-interactive …]` | 対話式セットアップウィザード、またはオプション指定による対話なしの初期設定（`init --help`）。v2 `config.json` を生成 |
 | `serve [--data-dir <path>]` | ブリッジをフォアグラウンド起動 |
 | `doctor` | Node・設定・ACL・ポート・メタデータ・誤公開・`rg` の 7 項目診断 |
 | `pair [minutes]` | `public-https` モードで `/authorize` を一時開放し 120 bit コードを発行（1〜30 分） |

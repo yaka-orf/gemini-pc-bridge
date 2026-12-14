@@ -133,7 +133,7 @@ export const ja = {
   'cli.listenEndpoint': '127.0.0.1:{port} {state}',
   'cli.usage': [
     `usage: ${CLI_COMMAND} <command>`,
-    '  init                     対話式セットアップウィザード（v2 config.json を作成）',
+    '  init [--non-interactive …] 対話式セットアップ（非対話のオプションは init --help）',
     '  serve [--data-dir <dir>] ブリッジをフォアグラウンド起動',
     '  doctor                   環境・設定・公開状態の 7 項目診断',
     '  pair [minutes]           public-https モードで /authorize を一時開放（1〜30 分、既定 10）',
