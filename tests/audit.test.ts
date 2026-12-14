@@ -146,3 +146,17 @@ test('readRecent は大量の tool_start+tool ペア（2000 件）を O(N) で�
   expect(recent.every((e) => e.event === 'tool')).toBe(true);
   expect(elapsed).toBeLessThan(500);
 });
+
+test('readRecent は onlyChanges で変更系ツール（CHANGE_TOOL_NAMES）のみを抽出できる', () => {
+  const dir = tempDir('gpb-audit-changes-');
+  let sec = 0;
+  const log = new AuditLog(dir, () => new Date(2026, 11, 14, 12, 0, sec++));
+  log.append({ listener: 'public', event: 'tool', tool: 'read_text_file', ok: true, args: { path: 'D:\\a.ts' } });
+  log.append({ listener: 'public', event: 'tool', tool: 'write_text_file', ok: true, args: { path: 'D:\\b.ts' } });
+  log.append({ listener: 'public', event: 'mcp_rpc', ok: true, detail: 'initialize' });
+  log.append({ listener: 'public', event: 'tool', tool: 'list_jobs', ok: true });
+  log.append({ listener: 'public', event: 'tool', tool: 'run_powershell', ok: true, exitCode: 0, args: { command: 'npm test' } });
+
+  const changes = log.readRecent({ limit: 10, onlyChanges: true });
+  expect(changes.map((e) => e.tool)).toEqual(['run_powershell', 'write_text_file']);
+});

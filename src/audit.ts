@@ -1,6 +1,8 @@
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
-import { DEFAULT_AUDIT_RETENTION_DAYS } from './config.js';
+import { CHANGE_TOOL_NAMES, DEFAULT_AUDIT_RETENTION_DAYS } from './config.js';
+
+const CHANGE_TOOL_SET: ReadonlySet<string> = new Set(CHANGE_TOOL_NAMES);
 
 export interface AuditEntry {
   ts: string;
@@ -21,6 +23,7 @@ export interface AuditEntry {
 export interface ReadRecentOptions {
   limit?: number;
   onlyErrors?: boolean;
+  onlyChanges?: boolean;
   query?: string;
 }
 
@@ -45,6 +48,7 @@ export class AuditLog {
     const o: ReadRecentOptions = typeof opts === 'number' ? { limit: opts } : opts;
     const limit = Math.min(500, Math.max(1, Math.floor(o.limit ?? 50)));
     const onlyErrors = Boolean(o.onlyErrors);
+    const onlyChanges = Boolean(o.onlyChanges);
     const needle = o.query?.trim().toLowerCase() ?? '';
     const today = this.now();
     const yesterday = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 1);
@@ -104,6 +108,9 @@ export class AuditLog {
       const e = slots[i];
       if (!e) continue;
       if (onlyErrors && !(e.ok === false || (typeof e.exitCode === 'number' && e.exitCode !== 0))) {
+        continue;
+      }
+      if (onlyChanges && (!e.tool || !CHANGE_TOOL_SET.has(e.tool))) {
         continue;
       }
       if (needle) {

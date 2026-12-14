@@ -37,8 +37,10 @@ const PINNED_READ_ONLY_TOOLS = [
   'read_text_files',
   'read_image_file',
   'search_files',
+  'list_jobs',
   'get_job',
   'git_inspect',
+  'inspect_workspace',
   'list_skills',
   'query_sqlite',
 ];

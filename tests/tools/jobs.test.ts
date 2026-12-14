@@ -1,10 +1,12 @@
 import { existsSync, mkdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, expect, test } from 'vitest';
+import { AccessPolicy } from '../../src/security/access-policy.js';
+import { DeniedError } from '../../src/security/deny.js';
 import { clampJobWaitSec, getProcessStartTime, getProcessStartTimeAsync, JobManager, MAX_JOB_WAIT_SEC } from '../../src/tools/jobs.js';
 import { killTree, spawnPowerShell } from '../../src/tools/powershell.js';
 import { BusyError } from '../../src/util/limits.js';
-import { tempDir } from '../helpers.js';
+import { makeConfigV2, tempDir } from '../helpers.js';
 
 const managers: JobManager[] = [];
 function makeManager(max?: number) {
@@ -310,4 +312,155 @@ test('get(id, { offset, maxChars }) で UTF-8 日本語ログを文字化けな�
   expect(atEnd.outputTail).toBe('');
   expect(atEnd.nextOffset).toBe(Buffer.byteLength(content, 'utf8'));
   expect(atEnd.hasMoreOutput).toBe(false);
+});
+
+test('listSummaries は running 優先・開始降順で並び、status / cwdPrefix / limit フィルタと AccessPolicy 隔離が効く', async () => {
+  const base = tempDir('gpb-jobs-listsum-');
+  const dir = join(base, 'jobs');
+  mkdirSync(dir, { recursive: true });
+  const repoA = join(base, 'repoA');
+  const repoASub = join(repoA, 'sub');
+  const repoAB = join(base, 'repoAB');
+  mkdirSync(repoASub, { recursive: true });
+  mkdirSync(repoAB, { recursive: true });
+
+  writeFileSync(
+    join(dir, 'j1.json'),
+    JSON.stringify({
+      id: 'j1',
+      command: 'echo old',
+      cwd: repoA,
+      startedAt: '2026-12-13T00:00:00.000Z',
+      endedAt: '2026-12-13T00:00:05.000Z',
+      status: 'exited',
+      exitCode: 0,
+    }),
+  );
+  writeFileSync(join(dir, 'j1.log'), 'old log\n');
+
+  writeFileSync(
+    join(dir, 'j2.json'),
+    JSON.stringify({
+      id: 'j2',
+      command: 'x'.repeat(700),
+      cwd: repoASub,
+      startedAt: '2026-12-14T00:00:00.000Z',
+      endedAt: '2026-12-14T00:00:10.000Z',
+      status: 'stopped',
+      exitCode: null,
+    }),
+  );
+  writeFileSync(join(dir, 'j2.log'), 'stopped log\n');
+
+  writeFileSync(
+    join(dir, 'j3.json'),
+    JSON.stringify({
+      id: 'j3',
+      command: 'echo other',
+      cwd: repoAB,
+      startedAt: '2026-12-14T01:00:00.000Z',
+      endedAt: '2026-12-14T01:00:02.000Z',
+      status: 'exited',
+      exitCode: 1,
+    }),
+  );
+  writeFileSync(join(dir, 'j3.log'), 'other log\n');
+
+  const m = new JobManager(dir);
+  managers.push(m);
+  const runningJob = m.start('Start-Sleep -Seconds 30', repoA);
+
+  const all = m.listSummaries();
+  expect(all.total).toBe(4);
+  expect(all.running).toBe(1);
+  expect(all.jobs[0]!.id).toBe(runningJob.id);
+  expect(all.jobs[1]!.id).toBe('j3');
+  expect(all.jobs[2]!.id).toBe('j2');
+  expect(all.jobs[3]!.id).toBe('j1');
+  expect('outputTail' in all.jobs[0]!).toBe(false);
+  expect(all.jobs[2]!.command.length).toBeLessThanOrEqual(501);
+  expect(all.jobs[2]!.command.endsWith('…')).toBe(true);
+
+  const inRepoA = m.listSummaries({ cwdPrefix: repoA.toUpperCase() });
+  expect(inRepoA.total).toBe(3);
+  expect(inRepoA.jobs.map((j) => j.id)).not.toContain('j3');
+
+  // workspace-only AccessPolicy では許可ワークスペース外のジョブを除外・拒否する
+  const wsCfg = makeConfigV2(base, {
+    security: {
+      accessMode: 'workspace-only',
+      toolProfile: 'full',
+      allowShellInWorkspaceOnly: true,
+      disabledTools: [],
+      extraDeniedPaths: [],
+      extraDeniedPatterns: [],
+    },
+    workspaces: [{ name: 'repoA', path: repoA }],
+  });
+  const wsPolicy = new AccessPolicy(() => wsCfg, {
+    home: join(base, 'h'),
+    appData: join(base, 'a'),
+    localAppData: join(base, 'l'),
+    dataDir: base,
+  });
+
+  const scoped = m.listSummaries({}, wsPolicy);
+  expect(scoped.total).toBe(3);
+  expect(scoped.jobs.map((j) => j.id)).not.toContain('j3');
+  expect(m.list(wsPolicy).map((j) => j.id)).not.toContain('j3');
+  expect(() => m.listSummaries({ cwdPrefix: repoAB }, wsPolicy)).toThrow(DeniedError);
+  expect(() => m.get('j3', 1000, wsPolicy)).toThrow(DeniedError);
+  expect(m.get('j1', 1000, wsPolicy)?.id).toBe('j1');
+});
+
+test('get(id, { filterRegex, contextLines, maxMatches }) と headChars でログ抽出・先頭末尾取得ができる', () => {
+  const dir = join(tempDir('gpb-jobs-filter-'), 'jobs');
+  mkdirSync(dir, { recursive: true });
+  const lines = [
+    'HEADER_START_MARKER',
+    'line 2: compiling a.ts',
+    'line 3: ERROR TS2304: Cannot find name foo',
+    'line 4:   at src/a.ts:10',
+    'line 5: ' + 'x'.repeat(1500),
+    'line 6: error TS2345: Argument mismatch',
+    'line 7:   at src/b.ts:20',
+    'FOOTER_END_MARKER',
+  ];
+  writeFileSync(
+    join(dir, 'flt1.json'),
+    JSON.stringify({
+      id: 'flt1',
+      command: 'npm run typecheck',
+      cwd: dir,
+      startedAt: '2026-12-14T00:00:00.000Z',
+      endedAt: '2026-12-14T00:00:02.000Z',
+      status: 'exited',
+      exitCode: 1,
+    }),
+  );
+  writeFileSync(join(dir, 'flt1.log'), lines.join('\n') + '\n', 'utf8');
+
+  const m = new JobManager(dir);
+  managers.push(m);
+
+  const res = m.get('flt1', { filterRegex: 'error TS\\d+', contextLines: 1, maxMatches: 1 })!;
+  expect(res.outputTail).toBe('');
+  expect(res.totalMatches).toBe(2);
+  expect(res.truncatedMatches).toBe(true);
+  expect(res.matches).toHaveLength(1);
+  expect(res.matches![0]).toEqual({
+    line: 3,
+    text: 'line 3: ERROR TS2304: Cannot find name foo',
+    before: ['line 2: compiling a.ts'],
+    after: ['line 4:   at src/a.ts:10'],
+  });
+
+  const ht = m.get('flt1', { headChars: 100, tailChars: 100 })!;
+  expect(ht.outputHead?.startsWith('HEADER_START_MARKER')).toBe(true);
+  expect(ht.outputTail).toContain('FOOTER_END_MARKER');
+  expect(ht.outputTail).not.toContain('HEADER_START_MARKER');
+
+  expect(() => m.get('flt1', { filterRegex: '[invalid' })).toThrow();
+  expect(() => m.get('flt1', { filterRegex: 'err', offset: 0 })).toThrow();
+  expect(() => m.get('flt1', { headChars: 100, offset: 0 })).toThrow();
 });

@@ -269,6 +269,14 @@ describe('/admin', () => {
     expect(withQuery.status).toBe(200);
     expect(withQuery.text).toContain('edit_text_file');
     expect(withQuery.text).not.toContain('run_powershell');
+
+    const onlyChange = await request(app).get('/admin').query({ only: 'change' }).set(H);
+    expect(onlyChange.status).toBe(200);
+    expect(onlyChange.text).toContain('変更系のみ');
+    expect(onlyChange.text).toContain('edit_text_file');
+    expect(onlyChange.text).toContain('run_powershell');
+    expect(onlyChange.text).not.toContain('read_text_file');
+    expect(onlyChange.text).toContain('<option value="change" selected>');
   });
 
   test('/admin のテーブル短列（ID・時刻・tool・ok 等）と操作ボタンに折り返し防止 CSS/クラスが適用される', async () => {

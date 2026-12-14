@@ -158,11 +158,13 @@ describe('同意からツール呼び出しまで', () => {
     expect(tools.find((t) => t.name === 'list_skills')!.annotations).toMatchObject({ readOnlyHint: true, destructiveHint: false });
     expect(tools.find((t) => t.name === 'git_inspect')!.annotations).toMatchObject({ readOnlyHint: true, destructiveHint: false });
     expect(tools.find((t) => t.name === 'query_sqlite')!.annotations).toMatchObject({ readOnlyHint: true, destructiveHint: false });
+    expect(tools.find((t) => t.name === 'list_jobs')!.annotations).toMatchObject({ readOnlyHint: true, destructiveHint: false });
+    expect(tools.find((t) => t.name === 'inspect_workspace')!.annotations).toMatchObject({ readOnlyHint: true, destructiveHint: false });
     expect(tools.find((t) => t.name === 'write_text_files')!.annotations).toMatchObject({ readOnlyHint: false, destructiveHint: true });
     for (const tool of tools) {
       expect(tool.description).toContain("owner's Windows PC");
     }
-    for (const name of ['get_system_info', 'list_directory', 'read_text_file', 'read_text_files', 'read_image_file', 'search_files', 'git_inspect', 'query_sqlite', 'run_powershell', 'start_job', 'write_text_file', 'write_text_files', 'edit_text_file']) {
+    for (const name of ['get_system_info', 'list_directory', 'read_text_file', 'read_text_files', 'read_image_file', 'search_files', 'list_jobs', 'git_inspect', 'inspect_workspace', 'query_sqlite', 'run_powershell', 'start_job', 'write_text_file', 'write_text_files', 'edit_text_file']) {
       const desc = tools.find((t) => t.name === name)!.description ?? '';
       expect(desc).toContain('C:\\');
       expect(desc).toContain('D:\\');
@@ -170,6 +172,9 @@ describe('同意からツール呼び出しまで', () => {
     const instructions = client.getInstructions() ?? '';
     expect(instructions).toBeTruthy();
     expect(instructions).toContain(homedir());
+    expect(instructions).toContain('inspect_workspace');
+    expect(instructions).toContain('list_jobs');
+    expect(instructions).toContain('filterRegex');
     expect(instructions).toContain('query_sqlite');
     expect(instructions).toContain('write_text_files');
     expect(instructions).toContain('read_text_files');
@@ -445,6 +450,48 @@ describe('同意からツール呼び出しまで', () => {
     expect(lines().some((l) => l.includes('"event":"tool"'))).toBe(true);
   });
 
+  test('list_jobs・get_job(filterRegex)・inspect_workspace を MCP 経由で呼べる', async () => {
+    const wsDir = join(deps.dir, 'ws-int');
+    mkdirSync(wsDir, { recursive: true });
+    writeFileSync(join(wsDir, 'AGENTS.md'), '# Int Guide\n', 'utf8');
+
+    const started = await client.callTool({
+      name: 'start_job',
+      arguments: {
+        command: 'Write-Output "step 1 ok"; Write-Output "ERR_CODE_42: boom"; Write-Output "step 3 end"',
+        cwd: wsDir,
+        waitSec: 15,
+      },
+    });
+    expect(started.isError).toBeFalsy();
+    const jobId = (JSON.parse(text(started)) as { id: string }).id;
+
+    const listed = await client.callTool({ name: 'list_jobs', arguments: { cwdPrefix: wsDir } });
+    expect(listed.isError).toBeFalsy();
+    const listedBody = JSON.parse(text(listed)) as { total: number; jobs: Array<{ id: string }> };
+    expect(listedBody.total).toBe(1);
+    expect(listedBody.jobs[0]!.id).toBe(jobId);
+
+    const filtered = await client.callTool({
+      name: 'get_job',
+      arguments: { jobId, filterRegex: 'ERR_CODE_\\d+', contextLines: 1 },
+    });
+    expect(filtered.isError).toBeFalsy();
+    const filteredBody = JSON.parse(text(filtered)) as { totalMatches: number; matches: Array<{ text: string; before?: string[] }> };
+    expect(filteredBody.totalMatches).toBe(1);
+    expect(filteredBody.matches[0]!.text).toContain('ERR_CODE_42');
+    expect(filteredBody.matches[0]!.before?.[0]).toContain('step 1 ok');
+
+    const wsRes = await client.callTool({ name: 'inspect_workspace', arguments: { path: wsDir } });
+    expect(wsRes.isError).toBeFalsy();
+    const wsBody = JSON.parse(text(wsRes)) as {
+      guides: Array<{ name: string }>;
+      jobs: { recent: Array<{ id: string }> };
+    };
+    expect(wsBody.guides.map((g) => g.name)).toEqual(['AGENTS.md']);
+    expect(wsBody.jobs.recent.map((j) => j.id)).toContain(jobId);
+  });
+
   test('記録に tool=get_system_info の行があり、アクセストークンの平文を含まない', async () => {
     const dir = join(deps.dir, 'audit');
     const all = readdirSync(dir).map((f) => readFileSync(join(dir, f), 'utf8')).join('');
@@ -458,7 +505,7 @@ describe('同意からツール呼び出しまで', () => {
 });
 
 describe('ツールプロファイル・disabledTools・未登録ツール監査ログ・workspace-only instructions', () => {
-  test('read-only (12) / files-only (16) / full (19) と disabledTools の件数・instructions 制御', async () => {
+  test('read-only (14) / files-only (18) / full (21) と disabledTools の件数・instructions 制御', async () => {
     const dir = tempDir('gpb-mcp-prof-');
     const ws = join(dir, 'ws');
     mkdirSync(ws, { recursive: true });
@@ -471,16 +518,16 @@ describe('ツールプロファイル・disabledTools・未登録ツール監査
       workspaces: [{ name: 'my-ws', path: ws }],
     });
 
-    expect(resolveEnabledTools({ ...baseCfg, security: { ...baseCfg.security, toolProfile: 'read-only', disabledTools: [] } }).size).toBe(12);
-    expect(resolveEnabledTools({ ...baseCfg, security: { ...baseCfg.security, toolProfile: 'files-only', disabledTools: [] } }).size).toBe(16);
+    expect(resolveEnabledTools({ ...baseCfg, security: { ...baseCfg.security, toolProfile: 'read-only', disabledTools: [] } }).size).toBe(14);
+    expect(resolveEnabledTools({ ...baseCfg, security: { ...baseCfg.security, toolProfile: 'files-only', disabledTools: [] } }).size).toBe(18);
     expect(
       resolveEnabledTools({
         ...baseCfg,
         security: { ...baseCfg.security, toolProfile: 'full', allowShellInWorkspaceOnly: true, disabledTools: [] },
       }).size,
-    ).toBe(19);
+    ).toBe(21);
 
-    // files-only + disabledTools: ['list_skills'] → 15 ツール、USERPROFILE とスキル一覧が instructions に出ない
+    // files-only + disabledTools: ['list_skills'] → 17 ツール、USERPROFILE とスキル一覧が instructions に出ない
     const v2Cfg = makeConfigV2(dir, {
       security: {
         accessMode: 'workspace-only',
@@ -511,7 +558,7 @@ describe('ツールプロファイル・disabledTools・未登録ツール監査
     await profClient.connect(clientSide);
     try {
       const { tools } = await profClient.listTools();
-      expect(tools).toHaveLength(15);
+      expect(tools).toHaveLength(17);
       expect(tools.some((t) => t.name === 'run_powershell')).toBe(false);
       expect(tools.some((t) => t.name === 'list_skills')).toBe(false);
       const instr = profClient.getInstructions() ?? '';

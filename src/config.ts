@@ -13,8 +13,10 @@ export const READ_ONLY_TOOL_NAMES = [
   'read_text_files',
   'read_image_file',
   'search_files',
+  'list_jobs',
   'get_job',
   'git_inspect',
+  'inspect_workspace',
   'list_skills',
   'query_sqlite',
 ] as const;

@@ -1,11 +1,19 @@
 import { execFile, spawnSync, type ChildProcess } from 'node:child_process';
 import { closeSync, createWriteStream, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, statSync, unlinkSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { randomToken } from '../crypto.js';
 import type { AccessPolicy } from '../security/access-policy.js';
+import { assertLocalAbsolutePath, DeniedError } from '../security/deny.js';
 import { writeFileAtomic } from '../util/atomic.js';
 import { BusyError, truncateTail } from '../util/limits.js';
 import { killTree, resolveValidCwd, spawnPowerShell } from './powershell.js';
+
+export interface JobLogMatch {
+  line: number;
+  text: string;
+  before?: string[];
+  after?: string[];
+}
 
 export interface JobInfo {
   id: string;
@@ -23,19 +31,73 @@ export interface JobInfo {
   logBytes: number;
   nextOffset?: number;
   hasMoreOutput?: boolean;
+  outputHead?: string;
   outputTail: string;
+  matches?: JobLogMatch[];
+  totalMatches?: number;
+  truncatedMatches?: boolean;
+  scannedBytes?: number;
+}
+
+export interface JobSummary {
+  id: string;
+  status: 'running' | 'exited' | 'stopped';
+  command: string;
+  cwd: string;
+  startedAt: string;
+  endedAt?: string;
+  durationMs: number;
+  exitCode: number | null;
+  pid?: number;
+  orphaned?: boolean;
+  note?: string;
+  logBytes: number;
+}
+
+export interface ListJobsOptions {
+  status?: 'all' | 'running' | 'exited' | 'stopped';
+  cwdPrefix?: string;
+  limit?: number;
+}
+
+export interface ListJobsResult {
+  total: number;
+  running: number;
+  jobs: JobSummary[];
 }
 
 export interface GetJobOptions {
   tailChars?: number;
   offset?: number;
   maxChars?: number;
+  headChars?: number;
+  filterRegex?: string;
+  contextLines?: number;
+  maxMatches?: number;
 }
 
-type PersistedJobInfo = Omit<JobInfo, 'outputTail' | 'note' | 'durationMs' | 'logBytes' | 'nextOffset' | 'hasMoreOutput'>;
+type PersistedJobInfo = Omit<
+  JobInfo,
+  | 'outputTail'
+  | 'outputHead'
+  | 'note'
+  | 'durationMs'
+  | 'logBytes'
+  | 'nextOffset'
+  | 'hasMoreOutput'
+  | 'matches'
+  | 'totalMatches'
+  | 'truncatedMatches'
+  | 'scannedBytes'
+>;
 
 const ORPHAN_NOTE = 'This job survived a bridge restart; output is no longer being recorded.';
 const ORPHAN_CHECK_TTL_MS = 5_000;
+const MAX_FILTER_REGEX_LEN = 200;
+const MAX_FILTER_SCAN_BYTES = 2 * 1024 * 1024;
+const MAX_FILTER_SCAN_LINES = 50_000;
+const MAX_MATCH_LINE_CHARS = 1000;
+const MAX_SUMMARY_COMMAND_CHARS = 500;
 export const MAX_JOB_WAIT_SEC = 50;
 
 export function clampJobWaitSec(waitSec: number): number {
@@ -158,16 +220,18 @@ export class JobManager {
     return this.snapshot(job, 20_000);
   }
 
-  get(id: string, opts: number | GetJobOptions = 20_000): JobInfo | null {
+  get(id: string, opts: number | GetJobOptions = 20_000, accessPolicy?: AccessPolicy): JobInfo | null {
     const job = this.jobs.get(id);
     if (!job) return null;
+    assertJobVisible(job.info.cwd, accessPolicy);
     this.refreshOrphan(job);
     return this.snapshot(job, opts);
   }
 
-  async wait(id: string, waitSec: number, opts: number | GetJobOptions = 20_000): Promise<JobInfo | null> {
+  async wait(id: string, waitSec: number, opts: number | GetJobOptions = 20_000, accessPolicy?: AccessPolicy): Promise<JobInfo | null> {
     const job = this.jobs.get(id);
     if (!job) return null;
+    assertJobVisible(job.info.cwd, accessPolicy);
     this.refreshOrphan(job);
     if (job.info.status === 'running' && job.done && waitSec > 0) {
       const ms = clampJobWaitSec(waitSec) * 1000;
@@ -213,11 +277,55 @@ export class JobManager {
     await Promise.all(runningIds.map((id) => this.stop(id)));
   }
 
-  list(): JobInfo[] {
-    return [...this.jobs.values()].map((j) => {
-      this.refreshOrphan(j);
-      return this.snapshot(j, 0);
+  list(accessPolicy?: AccessPolicy): JobInfo[] {
+    return [...this.jobs.values()]
+      .filter((j) => isJobVisible(j.info.cwd, accessPolicy))
+      .map((j) => {
+        this.refreshOrphan(j);
+        return this.snapshot(j, 0);
+      });
+  }
+
+  listSummaries(opts: ListJobsOptions = {}, accessPolicy?: AccessPolicy): ListJobsResult {
+    const statusFilter = opts.status ?? 'all';
+    const limit = Math.min(100, Math.max(1, Math.floor(opts.limit ?? 20)));
+    const normalizedPrefix =
+      opts.cwdPrefix !== undefined
+        ? normalizeWinDir(accessPolicy ? accessPolicy.assertReadAllowed(opts.cwdPrefix) : assertLocalAbsolutePath(opts.cwdPrefix))
+        : null;
+
+    const filtered = this.list(accessPolicy).filter((j) => {
+      if (statusFilter !== 'all' && j.status !== statusFilter) return false;
+      if (normalizedPrefix !== null && !isUnderWinDir(j.cwd, normalizedPrefix)) return false;
+      return true;
     });
+
+    filtered.sort((a, b) => {
+      if (a.status === 'running' && b.status !== 'running') return -1;
+      if (a.status !== 'running' && b.status === 'running') return 1;
+      return b.startedAt.localeCompare(a.startedAt);
+    });
+
+    const running = filtered.filter((j) => j.status === 'running').length;
+    const jobs: JobSummary[] = filtered.slice(0, limit).map((j) => ({
+      id: j.id,
+      status: j.status,
+      command:
+        j.command.length > MAX_SUMMARY_COMMAND_CHARS
+          ? `${j.command.slice(0, MAX_SUMMARY_COMMAND_CHARS)}…`
+          : j.command,
+      cwd: j.cwd,
+      startedAt: j.startedAt,
+      ...(j.endedAt !== undefined ? { endedAt: j.endedAt } : {}),
+      durationMs: j.durationMs,
+      exitCode: j.exitCode,
+      ...(j.pid !== undefined ? { pid: j.pid } : {}),
+      ...(j.orphaned ? { orphaned: true } : {}),
+      ...(j.note !== undefined ? { note: j.note } : {}),
+      logBytes: j.logBytes,
+    }));
+
+    return { total: filtered.length, running, jobs };
   }
 
   /** Deletes log and metadata files older than the given number of days (except running jobs). */
@@ -328,8 +436,39 @@ export class JobManager {
 
   private snapshot(job: Job, opts: number | GetJobOptions): JobInfo {
     const o: GetJobOptions = typeof opts === 'number' ? { tailChars: opts } : opts;
+    if (o.filterRegex !== undefined && (o.offset !== undefined || o.headChars !== undefined)) {
+      throw new Error('filterRegex cannot be combined with offset or headChars');
+    }
+    if (o.offset !== undefined && o.headChars !== undefined) {
+      throw new Error('offset cannot be combined with headChars');
+    }
     const durationMs = computeDurationMs(job.info.startedAt, job.info.endedAt);
     const logBytes = fileSizeOrZero(job.logPath);
+    if (o.filterRegex !== undefined) {
+      if (o.filterRegex.length === 0 || o.filterRegex.length > MAX_FILTER_REGEX_LEN) {
+        throw new Error(`filterRegex must be 1..${MAX_FILTER_REGEX_LEN} characters`);
+      }
+      let regex: RegExp;
+      try {
+        regex = new RegExp(o.filterRegex, 'i');
+      } catch (e) {
+        throw new Error(`invalid filterRegex: ${e instanceof Error ? e.message : String(e)}`);
+      }
+      const contextLines = Math.min(5, Math.max(0, Math.floor(o.contextLines ?? 0)));
+      const maxMatches = Math.min(200, Math.max(1, Math.floor(o.maxMatches ?? 50)));
+      const filtered = filterJobLog(job.logPath, regex, contextLines, maxMatches);
+      return {
+        ...job.info,
+        durationMs,
+        logBytes,
+        ...(job.info.orphaned ? { note: ORPHAN_NOTE } : {}),
+        outputTail: '',
+        matches: filtered.matches,
+        totalMatches: filtered.totalMatches,
+        truncatedMatches: filtered.truncatedMatches,
+        scannedBytes: filtered.scannedBytes,
+      };
+    }
     if (o.offset !== undefined) {
       const maxChars = Math.min(200_000, Math.max(1, Math.floor(o.maxChars ?? o.tailChars ?? 20_000)));
       const chunk = readFromOffset(job.logPath, o.offset, maxChars);
@@ -344,11 +483,13 @@ export class JobManager {
       };
     }
     const tailChars = o.tailChars ?? o.maxChars ?? 20_000;
+    const headChars = o.headChars !== undefined ? Math.min(50_000, Math.max(100, Math.floor(o.headChars))) : undefined;
     return {
       ...job.info,
       durationMs,
       logBytes,
       ...(job.info.orphaned ? { note: ORPHAN_NOTE } : {}),
+      ...(headChars !== undefined ? { outputHead: readHead(job.logPath, headChars) } : {}),
       outputTail: tailChars > 0 ? readTail(job.logPath, tailChars) : '',
     };
   }
@@ -440,4 +581,106 @@ function readTail(path: string, chars: number): string {
   } catch {
     return '';
   }
+}
+
+function isJobVisible(cwd: string, accessPolicy?: AccessPolicy): boolean {
+  if (!accessPolicy) return true;
+  if (accessPolicy.configRef().security.accessMode !== 'workspace-only') return true;
+  return accessPolicy.isReadAllowed(cwd);
+}
+
+function assertJobVisible(cwd: string, accessPolicy?: AccessPolicy): void {
+  if (!isJobVisible(cwd, accessPolicy)) {
+    throw new DeniedError(cwd, 'restricted_path');
+  }
+}
+
+function readHead(path: string, chars: number): string {
+  try {
+    const size = statSync(path).size;
+    if (size === 0) return '';
+    const toRead = Math.min(size, Math.max(1024, chars * 4 + 4));
+    const buf = Buffer.alloc(toRead);
+    const fd = openSync(path, 'r');
+    let bytesRead = 0;
+    try {
+      bytesRead = readSync(fd, buf, 0, toRead, 0);
+    } finally {
+      closeSync(fd);
+    }
+    const raw = buf.subarray(0, bytesRead);
+    const complete = bytesRead < size ? trimIncompleteUtf8Tail(raw) : raw;
+    let text = complete.toString('utf8');
+    if (text.length > chars) {
+      let cut = chars;
+      const lastCode = text.charCodeAt(cut - 1);
+      if (cut > 1 && lastCode >= 0xd800 && lastCode <= 0xdbff) cut--;
+      text = text.slice(0, cut);
+    }
+    return text;
+  } catch {
+    return '';
+  }
+}
+
+function clipLogLine(line: string): string {
+  return line.length > MAX_MATCH_LINE_CHARS ? `${line.slice(0, MAX_MATCH_LINE_CHARS)}…` : line;
+}
+
+function filterJobLog(
+  path: string,
+  regex: RegExp,
+  contextLines: number,
+  maxMatches: number,
+): { matches: JobLogMatch[]; totalMatches: number; truncatedMatches: boolean; scannedBytes: number } {
+  try {
+    const size = statSync(path).size;
+    if (size === 0) return { matches: [], totalMatches: 0, truncatedMatches: false, scannedBytes: 0 };
+    const bytes = Math.min(size, MAX_FILTER_SCAN_BYTES);
+    const buf = Buffer.alloc(bytes);
+    const fd = openSync(path, 'r');
+    let bytesRead = 0;
+    try {
+      bytesRead = readSync(fd, buf, 0, bytes, size - bytes);
+    } finally {
+      closeSync(fd);
+    }
+    let text = buf.subarray(0, bytesRead).toString('utf8');
+    if (bytes < size) text = text.replace(/^\uFFFD+/, '');
+    const allLines = text.split(/\r?\n/);
+    if (allLines.length > 0 && allLines[allLines.length - 1] === '') allLines.pop();
+    const lines = allLines.length > MAX_FILTER_SCAN_LINES ? allLines.slice(-MAX_FILTER_SCAN_LINES) : allLines;
+
+    const matches: JobLogMatch[] = [];
+    let totalMatches = 0;
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i]!;
+      if (!regex.test(line)) continue;
+      totalMatches++;
+      if (matches.length < maxMatches) {
+        const entry: JobLogMatch = { line: i + 1, text: clipLogLine(line) };
+        if (contextLines > 0) {
+          entry.before = lines.slice(Math.max(0, i - contextLines), i).map(clipLogLine);
+          entry.after = lines.slice(i + 1, Math.min(lines.length, i + 1 + contextLines)).map(clipLogLine);
+        }
+        matches.push(entry);
+      }
+    }
+    return { matches, totalMatches, truncatedMatches: totalMatches > matches.length, scannedBytes: bytesRead };
+  } catch {
+    return { matches: [], totalMatches: 0, truncatedMatches: false, scannedBytes: 0 };
+  }
+}
+
+export function normalizeWinDir(p: string): string {
+  const resolved = resolve(p).toLowerCase();
+  if (resolved.length > 3 && resolved.endsWith('\\')) return resolved.slice(0, -1);
+  return resolved;
+}
+
+export function isUnderWinDir(targetPath: string, normalizedPrefix: string): boolean {
+  const norm = normalizeWinDir(targetPath);
+  if (norm === normalizedPrefix) return true;
+  if (normalizedPrefix.endsWith('\\')) return norm.startsWith(normalizedPrefix);
+  return norm.startsWith(`${normalizedPrefix}\\`);
 }

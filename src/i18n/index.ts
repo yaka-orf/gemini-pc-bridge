@@ -103,9 +103,11 @@ export interface Messages {
 
   'audit.heading': string;
   'audit.headingErrorsPrefix': string;
+  'audit.headingChangesPrefix': string;
   'audit.filter.targetAria': string;
   'audit.filter.all': string;
   'audit.filter.errorsOnly': string;
+  'audit.filter.changesOnly': string;
   'audit.filter.queryPlaceholder': string;
   'audit.filter.limitAria': string;
   'audit.filter.limitOption': string;

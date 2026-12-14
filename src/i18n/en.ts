@@ -103,9 +103,11 @@ export const en = {
 
   'audit.heading': 'Recent Activity ({prefix}up to {limit})',
   'audit.headingErrorsPrefix': 'Errors only / ',
+  'audit.headingChangesPrefix': 'Mutating tools only / ',
   'audit.filter.targetAria': 'Filter by status',
   'audit.filter.all': 'All',
   'audit.filter.errorsOnly': 'Errors only',
+  'audit.filter.changesOnly': 'Mutating tools only',
   'audit.filter.queryPlaceholder': 'Tool name or keyword',
   'audit.filter.limitAria': 'Max rows',
   'audit.filter.limitOption': '{n} rows',

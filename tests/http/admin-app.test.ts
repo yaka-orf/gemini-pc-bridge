@@ -222,5 +222,14 @@ describe('/admin 多言語化・構成サマリー・警告バナー', () => {
     expect(res.text).toContain('Close Pairing Now');
     expect(res.text).toContain('remaining');
     expect(res.text).toContain('action="/admin/pair/clear"');
+
+    // English /admin?only=change filter
+    deps.audit.append({ listener: 'public', event: 'tool', tool: 'read_text_file', ok: true, args: { path: 'C:\\a.txt' } });
+    deps.audit.append({ listener: 'public', event: 'tool', tool: 'write_text_file', ok: true, args: { path: 'C:\\b.txt' } });
+    const changeRes = await request(app).get('/admin').query({ only: 'change' }).set('Host', '127.0.0.1:18444');
+    expect(changeRes.status).toBe(200);
+    expect(changeRes.text).toContain('Mutating tools only');
+    expect(changeRes.text).toContain('write_text_file');
+    expect(changeRes.text).not.toContain('read_text_file');
   });
 });

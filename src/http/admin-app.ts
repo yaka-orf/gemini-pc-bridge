@@ -399,13 +399,15 @@ export function createAdminApp(deps: AdminAppDeps): express.Express {
             .join('') +
           '</tbody></table></div>';
     const q = req.query as Record<string, unknown>;
-    const onlyMode = str(q.only) === 'error' ? 'error' : 'all';
+    const rawOnly = str(q.only);
+    const onlyMode: 'all' | 'error' | 'change' = rawOnly === 'error' ? 'error' : rawOnly === 'change' ? 'change' : 'all';
     const filterQuery = str(q.q).trim();
     const rawLimit = Number.parseInt(str(q.limit), 10);
     const auditLimit = Number.isFinite(rawLimit) ? Math.min(200, Math.max(10, rawLimit)) : 50;
     const recent = audit.readRecent({
       limit: auditLimit,
       onlyErrors: onlyMode === 'error',
+      onlyChanges: onlyMode === 'change',
       query: filterQuery || undefined,
     });
     const filterForm =
@@ -413,6 +415,7 @@ export function createAdminApp(deps: AdminAppDeps): express.Express {
       `<select name="only" aria-label="${escapeHtml(t(loc, 'audit.filter.targetAria'))}">` +
       `<option value="all"${onlyMode === 'all' ? ' selected' : ''}>${escapeHtml(t(loc, 'audit.filter.all'))}</option>` +
       `<option value="error"${onlyMode === 'error' ? ' selected' : ''}>${escapeHtml(t(loc, 'audit.filter.errorsOnly'))}</option>` +
+      `<option value="change"${onlyMode === 'change' ? ' selected' : ''}>${escapeHtml(t(loc, 'audit.filter.changesOnly'))}</option>` +
       `</select>` +
       `<input type="search" name="q" value="${escapeHtml(filterQuery)}" placeholder="${escapeHtml(t(loc, 'audit.filter.queryPlaceholder'))}">` +
       `<select name="limit" aria-label="${escapeHtml(t(loc, 'audit.filter.limitAria'))}">` +
@@ -421,11 +424,17 @@ export function createAdminApp(deps: AdminAppDeps): express.Express {
         .join('') +
       `</select>` +
       `<button type="submit">${escapeHtml(t(loc, 'audit.filter.submit'))}</button>` +
-      (onlyMode === 'error' || filterQuery || auditLimit !== 50 ? `<a href="/admin">${escapeHtml(t(loc, 'audit.filter.clear'))}</a>` : '') +
+      (onlyMode !== 'all' || filterQuery || auditLimit !== 50 ? `<a href="/admin">${escapeHtml(t(loc, 'audit.filter.clear'))}</a>` : '') +
       `</form>`;
+    const auditPrefix =
+      onlyMode === 'error'
+        ? t(loc, 'audit.headingErrorsPrefix')
+        : onlyMode === 'change'
+          ? t(loc, 'audit.headingChangesPrefix')
+          : '';
     const auditHeading = `<h2>${escapeHtml(
       t(loc, 'audit.heading', {
-        prefix: onlyMode === 'error' ? t(loc, 'audit.headingErrorsPrefix') : '',
+        prefix: auditPrefix,
         limit: auditLimit,
       }),
     )}</h2>`;

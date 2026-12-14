@@ -13,7 +13,9 @@ export const SERVER_INSTRUCTIONS = [
   'To inspect the end of a log file (including >5 MiB logs via tail seek), pass tailLines to read_text_file. Note that Gemini Web cannot view image blocks returned by read_image_file (only metadata); ask the owner to attach images directly when visual inspection is needed.',
   'To query local SQLite databases (.sqlite/.db) read-only without confirmation, use query_sqlite instead of Python/PowerShell one-liners.',
   'To check which local TCP ports are listening without confirmation, use list_ports; pass namePatterns/excludePatterns/contextLines to search_files.',
-  'Before working in a repository, read its AGENTS.md (and CLAUDE.md if present) with read_text_file and follow its rules.',
+  'Before working in a repository, start with inspect_workspace (by registered workspace name or path) to load git status, recent commits, top-level files, AGENTS.md/CLAUDE.md, and active jobs in one call, and follow AGENTS.md rules.',
+  'Use list_jobs to discover running or recent background jobs across turns or Tasks, and pass filterRegex (with optional contextLines) or headChars to get_job to pinpoint build/test errors in large logs.',
+  'In autonomous Gemini Tasks (where mutating tools may run without interactive confirmation), end with a concise structured handoff listing changed files, verification commands/results, any remaining jobId, and open items.',
   'Before starting a task, call list_skills (with a keyword query) to check for relevant installed skills, then read matching SKILL.md files with read_text_file and follow them.',
   "If a skill mentions Antigravity-only tools (such as chrome-devtools, agy-dart, or invoke_subagent) that are unavailable here, apply the parts achievable with this bridge's tools.",
 ].join('\n');

@@ -103,9 +103,11 @@ export const ja = {
 
   'audit.heading': '最近の操作（{prefix}最大 {limit} 件）',
   'audit.headingErrorsPrefix': 'エラーのみ / ',
+  'audit.headingChangesPrefix': '変更系のみ / ',
   'audit.filter.targetAria': '表示対象',
   'audit.filter.all': 'すべて',
   'audit.filter.errorsOnly': 'エラーのみ',
+  'audit.filter.changesOnly': '変更系のみ',
   'audit.filter.queryPlaceholder': 'ツール名・キーワード',
   'audit.filter.limitAria': '表示件数',
   'audit.filter.limitOption': '{n} 件',

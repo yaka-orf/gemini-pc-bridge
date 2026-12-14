@@ -28,6 +28,7 @@ import { listProcesses } from '../tools/processes.js';
 import type { SkillCatalog } from '../tools/skills.js';
 import { querySqlite } from '../tools/sqlite.js';
 import { getSystemInfo } from '../tools/system.js';
+import { inspectWorkspace } from '../tools/workspace.js';
 import type { Semaphore } from '../util/limits.js';
 import { BRIDGE_VERSION } from '../version.js';
 import { buildServerInstructions } from './instructions.js';
@@ -388,20 +389,44 @@ export function createMcpServer(ctx: ToolContext, caller: { tokenId: string }): 
   );
 
   define(
+    'list_jobs',
+    'read',
+    'List background jobs',
+    String.raw`Lists running and recent background jobs on the owner's Windows PC (local drives C:\, D:\, etc.) sorted with running jobs first, then newest start time. Supports optional status, cwdPrefix, and limit filters without returning full log output.`,
+    {
+      status: z.enum(['all', 'running', 'exited', 'stopped']).optional().describe('Filter by job status (default: all)'),
+      cwdPrefix: path.optional().describe('Optional folder path prefix filter (case-insensitive on Windows)'),
+      limit: z.number().int().min(1).max(100).optional().describe('Max jobs to return (default 20, max 100)'),
+    },
+    async (a) => ctx.jobs.listSummaries({ status: a.status, cwdPrefix: a.cwdPrefix, limit: a.limit }, policy),
+  );
+
+  define(
     'get_job',
     'read',
     'Get background job',
-    "Status, duration, and output (tail or byte-offset incremental) of a background job on the owner's Windows PC started with start_job. Omit jobId to list all jobs. Optional waitSec (max 50) waits for completion.",
+    "Status, duration, and output (tail, head+tail, byte-offset incremental, or regex-filtered lines) of a background job on the owner's Windows PC started with start_job. Omit jobId to list all jobs. Optional waitSec (max 50) waits for completion.",
     {
       jobId: z.string().optional(),
       tailChars: z.number().int().min(100).max(200_000).optional().describe('Max chars to return (from tail by default, or from offset when offset is set)'),
+      headChars: z.number().int().min(100).max(50_000).optional().describe('Also return up to N chars from the start of the log (mutually exclusive with offset and filterRegex)'),
       offset: z.number().int().min(0).optional().describe('Byte offset for incremental log reading (pass nextOffset from previous call)'),
+      filterRegex: z.string().min(1).max(200).optional().describe('Case-insensitive regex to extract matching lines from the last 2 MiB of the log (mutually exclusive with offset and headChars)'),
+      contextLines: z.number().int().min(0).max(5).optional().describe('Lines of before/after context around each filterRegex match (0-5, default 0)'),
+      maxMatches: z.number().int().min(1).max(200).optional().describe('Max matches returned for filterRegex (default 50, max 200)'),
       waitSec: z.number().int().min(0).max(MAX_JOB_WAIT_SEC).optional().describe('Wait up to N seconds (max 50) for a running job to finish before returning'),
     },
     async (a) => {
-      if (!a.jobId) return { jobs: ctx.jobs.list() };
-      const opts = { tailChars: a.tailChars, offset: a.offset };
-      const job = a.waitSec ? await ctx.jobs.wait(a.jobId, a.waitSec, opts) : ctx.jobs.get(a.jobId, opts);
+      if (!a.jobId) return { jobs: ctx.jobs.list(policy) };
+      const opts = {
+        tailChars: a.tailChars,
+        headChars: a.headChars,
+        offset: a.offset,
+        filterRegex: a.filterRegex,
+        contextLines: a.contextLines,
+        maxMatches: a.maxMatches,
+      };
+      const job = a.waitSec ? await ctx.jobs.wait(a.jobId, a.waitSec, opts, policy) : ctx.jobs.get(a.jobId, opts, policy);
       if (!job) throw new Error(`no job with id ${a.jobId}`);
       return job;
     },
@@ -437,6 +462,35 @@ export function createMcpServer(ctx: ToolContext, caller: { tokenId: string }): 
           timeoutMs: a.timeoutSec ? a.timeoutSec * 1000 : undefined,
         },
         policy,
+      ),
+  );
+
+  define(
+    'inspect_workspace',
+    'read',
+    'Inspect workspace',
+    String.raw`One-call bootstrap snapshot of a repository or folder on the owner's Windows PC local drives (C:\, D:\, etc.): returns top-level directory entries, git status and recent commits (if a git repo), AGENTS.md/CLAUDE.md contents (if present), and active/recent background jobs for that workspace.`,
+    {
+      workspace: z.string().min(1).optional().describe('Registered workspace name from config (mutually exclusive with path)'),
+      path: path.optional().describe('Absolute local drive folder path (mutually exclusive with workspace)'),
+      includeGuideFiles: z.boolean().optional().describe('Include root AGENTS.md / CLAUDE.md contents up to 16,000 chars each (default true)'),
+      logLimit: z.number().int().min(0).max(20).optional().describe('Number of recent git commits to include (0-20, default 5)'),
+      maxEntries: z.number().int().min(1).max(200).optional().describe('Max top-level directory entries to return (1-200, default 80)'),
+    },
+    (a) =>
+      inspectWorkspace(
+        {
+          workspace: a.workspace,
+          path: a.path,
+          includeGuideFiles: a.includeGuideFiles,
+          logLimit: a.logLimit,
+          maxEntries: a.maxEntries,
+        },
+        {
+          workspaces: currentWorkspaces(),
+          guard: policy,
+          jobs: ctx.jobs,
+        },
       ),
   );
 
