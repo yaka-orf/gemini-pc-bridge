@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import request from 'supertest';
 import { describe, expect, test } from 'vitest';
 import { createAdminApp } from '../../src/http/admin-app.js';
+import { BRIDGE_VERSION } from '../../src/version.js';
 import { makeDeps } from './fixtures.js';
 
 function readAuditText(dir: string): string {
@@ -159,5 +160,67 @@ describe('/internal/* 3 重検証と IPC 契約', () => {
     const audit = readAuditText(deps.dir);
     expect(audit).toContain('"listener":"internal","event":"pause","ok":true');
     expect(audit).toContain('"listener":"internal","event":"resume","ok":true');
+  });
+});
+
+describe('/admin 多言語化・構成サマリー・警告バナー', () => {
+  test('en / ja それぞれの locale で描画され、getConfig のホットリロードに即応する', async () => {
+    const deps = makePublicHttpsDeps();
+    let currentCfg = { ...deps.cfg, locale: 'en' as 'en' | 'ja' };
+    const app = createAdminApp({
+      ...deps,
+      expectedPort: 18444,
+      getConfig: () => currentCfg,
+      startedAt: Date.now() - 65_000,
+    });
+
+    const enRes = await request(app).get('/admin').set('Host', '127.0.0.1:18444');
+    expect(enRes.status).toBe(200);
+    expect(enRes.text).toContain('<html lang="en">');
+    expect(enRes.text).toContain('Gemini PC Bridge Admin');
+    expect(enRes.text).toContain(BRIDGE_VERSION);
+    expect(enRes.text).toContain('workspace-only');
+    expect(enRes.text).toContain('files-only');
+    expect(enRes.text).toContain('public-https');
+    expect(enRes.text).not.toContain('<div class="warn-banner">');
+
+    currentCfg = { ...currentCfg, locale: 'ja' };
+    const jaRes = await request(app).get('/admin').set('Host', '127.0.0.1:18444');
+    expect(jaRes.status).toBe(200);
+    expect(jaRes.text).toContain('<html lang="ja">');
+    expect(jaRes.text).toContain('Gemini PC Bridge 管理');
+    expect(jaRes.text).toContain('最近の操作');
+  });
+
+  test('workspace-only + full の組み合わせで warn-banner を表示し、ペアリング開放中は残り時間と閉鎖ボタンを表示する', async () => {
+    const nowMs = 1_700_000_000_000;
+    const deps = makeDeps({
+      v2: {
+        locale: 'en',
+        exposure: {
+          mode: 'public-https',
+          publicBaseUrl: 'https://bridge.example.com',
+          publicPort: 18443,
+          adminPort: 18444,
+        },
+        security: {
+          accessMode: 'workspace-only',
+          toolProfile: 'full',
+          disabledTools: [],
+          extraDeniedPaths: [],
+          extraDeniedPatterns: [],
+        },
+      },
+    });
+    const app = createAdminApp({ ...deps, expectedPort: 18444, now: () => nowMs, startedAt: nowMs - 12_000 });
+    deps.pairing.open(5);
+
+    const res = await request(app).get('/admin').set('Host', '127.0.0.1:18444');
+    expect(res.status).toBe(200);
+    expect(res.text).toContain('<div class="warn-banner">');
+    expect(res.text).toContain('workspace-only');
+    expect(res.text).toContain('Close Pairing Now');
+    expect(res.text).toContain('remaining');
+    expect(res.text).toContain('action="/admin/pair/clear"');
   });
 });

@@ -4,6 +4,7 @@ import { isExactHost } from '../auth/local-host.js';
 import type { PairingManager } from '../auth/pairing.js';
 import { toBridgeConfigV2, type BridgeConfig, type BridgeConfigV2 } from '../config.js';
 import { randomToken, safeEqual } from '../crypto.js';
+import { t, type Locale } from '../i18n/index.js';
 import { authenticateClient, parseClientCredentials } from '../oauth/clients.js';
 import { OAuthError } from '../oauth/errors.js';
 import { authServerMetadata, protectedResourceMetadata, SCOPE } from '../oauth/metadata.js';
@@ -71,39 +72,45 @@ export function createPublicApp(deps: PublicAppDeps, mcpRouter?: Router): expres
     const publicBaseUrl = initialCfg.exposure.publicBaseUrl;
     const expectedHost = new URL(publicBaseUrl).host;
     const pending = new Map<string, PendingAuthorizeRequest>();
+    const locale = (): Locale => getCfg().locale;
+    const pairCmd = 'gemini-pc-bridge pair';
 
-    const renderConsentForm = (id: string, entry: PendingAuthorizeRequest, errorMsg?: string): string => {
+    const renderConsentForm = (loc: Locale, id: string, entry: PendingAuthorizeRequest, errorMsg?: string): string => {
       const rows = [
-        ['クライアント ID', entry.clientId],
-        ['要求スコープ', entry.requestedScope ?? `(指定なし → ${SCOPE})`],
-        ['resource', entry.resource ?? '(指定なし)'],
-        ['戻り先', entry.redirectUri],
+        [t(loc, 'auth.label.clientId'), entry.clientId],
+        [t(loc, 'auth.label.requestedScope'), entry.requestedScope ?? t(loc, 'auth.label.scopeDefault', { scope: SCOPE })],
+        [t(loc, 'auth.label.resource'), entry.resource ?? t(loc, 'auth.label.none')],
+        [t(loc, 'auth.label.redirectUri'), entry.redirectUri],
       ]
         .map(([k, v]) => `<dt>${escapeHtml(k)}</dt><dd>${escapeHtml(v)}</dd>`)
         .join('');
       const errHtml = errorMsg ? `<p class="badge-ng">${escapeHtml(errorMsg)}</p>` : '';
       return page(
-        'Gemini からの接続を許可しますか？',
+        t(loc, 'auth.consentTitle'),
         errHtml +
-          `<p>PC 上で <code>gemini-pc-bridge pair</code> を実行して表示されたペアリングコードを入力してください。</p>` +
+          `<p>${escapeHtml(t(loc, 'auth.consentIntroPublic', { cmd: pairCmd }))}</p>` +
           `<dl>${rows}</dl>` +
           `<form method="post" action="/authorize">` +
           `<input type="hidden" name="request_id" value="${escapeHtml(id)}">` +
           `<input type="hidden" name="csrf" value="${escapeHtml(entry.csrf ?? '')}">` +
-          `<p><label>ペアリングコード: <input type="text" name="pairing_code" autocomplete="one-time-code" required></label></p>` +
-          `<button class="primary" type="submit" name="decision" value="approve">許可する</button> ` +
-          `<button type="submit" name="decision" value="deny">拒否する</button>` +
+          `<p><label>${escapeHtml(t(loc, 'auth.label.pairingCode'))} <input type="text" name="pairing_code" autocomplete="one-time-code" required></label></p>` +
+          `<button class="primary" type="submit" name="decision" value="approve">${escapeHtml(t(loc, 'auth.button.approve'))}</button> ` +
+          `<button type="submit" name="decision" value="deny">${escapeHtml(t(loc, 'auth.button.deny'))}</button>` +
           `</form>` +
-          `<p class="note">この要求は 10 分で無効になります。</p>`,
-        { includeIcons: false },
+          `<p class="note">${escapeHtml(t(loc, 'auth.expiryNote'))}</p>`,
+        { lang: loc, includeIcons: false },
       );
     };
 
     app.get('/authorize', (req: Request, res: Response) => {
       setAuthorizeSecurityHeaders(res);
+      const loc = locale();
       if (!isExactHost(req.headers.host, expectedHost)) {
         audit.append({ listener: 'public', event: 'invalid_host', ok: false, detail: req.headers.host ?? '(missing)' });
-        res.status(403).type('html').send(page('アクセスできません', '<p>許可されていないホスト名からの要求です。</p>', { includeIcons: false }));
+        res
+          .status(403)
+          .type('html')
+          .send(page(t(loc, 'error.forbiddenTitle'), `<p>${escapeHtml(t(loc, 'error.invalidHost'))}</p>`, { lang: loc, includeIcons: false }));
         return;
       }
       if (!pairing || !pairing.isActive()) {
@@ -113,9 +120,9 @@ export function createPublicApp(deps: PublicAppDeps, mcpRouter?: Router): expres
           .type('html')
           .send(
             page(
-              'ペアリング待機中ではありません',
-              '<p>現在、認可は閉じています。PC 上で <code>gemini-pc-bridge pair</code> を実行してからもう一度開いてください。</p>',
-              { includeIcons: false },
+              t(loc, 'auth.pairingClosedTitle'),
+              `<p>${escapeHtml(t(loc, 'auth.pairingClosedBody', { cmd: pairCmd }))}</p>`,
+              { lang: loc, includeIcons: false },
             ),
           );
         return;
@@ -127,7 +134,13 @@ export function createPublicApp(deps: PublicAppDeps, mcpRouter?: Router): expres
           res
             .status(400)
             .type('html')
-            .send(page('接続を続けられません', '<p>クライアント ID または戻り先 URL が正しくありません。</p>', { includeIcons: false }));
+            .send(
+              page(
+                t(loc, 'auth.invalidRequestTitle'),
+                `<p>${escapeHtml(t(loc, 'auth.invalidClientOrRedirect'))}</p>`,
+                { lang: loc, includeIcons: false },
+              ),
+            );
           return;
         }
         return redirectError(res, v.redirectUri, publicBaseUrl, v.error, v.state, v.description);
@@ -151,15 +164,19 @@ export function createPublicApp(deps: PublicAppDeps, mcpRouter?: Router): expres
         ok: true,
         detail: `scope=${entry.requestedScope ?? '(none)'} resource=${entry.resource ?? '(none)'}`,
       });
-      res.type('html').send(renderConsentForm(id, entry));
+      res.type('html').send(renderConsentForm(loc, id, entry));
     });
 
     app.post('/authorize', express.urlencoded({ extended: false }), (req: Request, res: Response) => {
       setAuthorizeSecurityHeaders(res);
+      const loc = locale();
       // 1. Host exact match
       if (!isExactHost(req.headers.host, expectedHost)) {
         audit.append({ listener: 'public', event: 'invalid_host', ok: false, detail: req.headers.host ?? '(missing)' });
-        res.status(403).type('html').send(page('アクセスできません', '<p>許可されていないホスト名からの要求です。</p>', { includeIcons: false }));
+        res
+          .status(403)
+          .type('html')
+          .send(page(t(loc, 'error.forbiddenTitle'), `<p>${escapeHtml(t(loc, 'error.invalidHost'))}</p>`, { lang: loc, includeIcons: false }));
         return;
       }
       // 2. Pairing active check
@@ -170,9 +187,9 @@ export function createPublicApp(deps: PublicAppDeps, mcpRouter?: Router): expres
           .type('html')
           .send(
             page(
-              'ペアリング待機中ではありません',
-              '<p>現在、認可は閉じています。PC 上で <code>gemini-pc-bridge pair</code> を実行してからもう一度開いてください。</p>',
-              { includeIcons: false },
+              t(loc, 'auth.pairingClosedTitle'),
+              `<p>${escapeHtml(t(loc, 'auth.pairingClosedBody', { cmd: pairCmd }))}</p>`,
+              { lang: loc, includeIcons: false },
             ),
           );
         return;
@@ -186,7 +203,7 @@ export function createPublicApp(deps: PublicAppDeps, mcpRouter?: Router): expres
         res
           .status(400)
           .type('html')
-          .send(page('要求が見つかりません', '<p>期限切れか、すでに処理済みです。Gemini からもう一度接続してください。</p>', { includeIcons: false }));
+          .send(page(t(loc, 'auth.notFoundTitle'), `<p>${escapeHtml(t(loc, 'auth.notFoundBody'))}</p>`, { lang: loc, includeIcons: false }));
         return;
       }
       // 4. CSRF check
@@ -196,7 +213,7 @@ export function createPublicApp(deps: PublicAppDeps, mcpRouter?: Router): expres
         res
           .status(403)
           .type('html')
-          .send(page('操作できません', '<p>画面を開き直してから操作してください。</p>', { includeIcons: false }));
+          .send(page(t(loc, 'error.csrfTitle'), `<p>${escapeHtml(t(loc, 'error.csrfBody'))}</p>`, { lang: loc, includeIcons: false }));
         return;
       }
       // 5. Pairing code verification (atomic consume on success; invalidate on 3rd failure)
@@ -210,14 +227,14 @@ export function createPublicApp(deps: PublicAppDeps, mcpRouter?: Router): expres
             .type('html')
             .send(
               page(
-                'ペアリングが無効になりました',
-                '<p>ペアリングコードの誤入力が上限に達したため破棄されました。PC 上で <code>gemini-pc-bridge pair</code> を再実行してください。</p>',
-                { includeIcons: false },
+                t(loc, 'auth.pairingInvalidatedTitle'),
+                `<p>${escapeHtml(t(loc, 'auth.pairingInvalidatedBody', { cmd: pairCmd }))}</p>`,
+                { lang: loc, includeIcons: false },
               ),
             );
           return;
         }
-        res.status(403).type('html').send(renderConsentForm(id, entry, 'ペアリングコードが一致しません。もう一度入力してください。'));
+        res.status(403).type('html').send(renderConsentForm(loc, id, entry, t(loc, 'auth.pairingWrongCode')));
         return;
       }
       // 6. Consumed: issue code on approve, access_denied otherwise

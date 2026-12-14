@@ -18,6 +18,7 @@ h1{font-size:1.4rem}h2{font-size:1.15rem;margin-top:2rem}dl{display:grid;grid-te
 form{display:inline-block;margin:.5rem .5rem 0 0}button{font-size:1rem;padding:.5rem 1.2rem;border-radius:.4rem;border:1px solid #888;cursor:pointer;white-space:nowrap}
 .primary{background:#0b57d0;color:#fff;border-color:#0b57d0}.danger{background:#b3261e;color:#fff;border-color:#b3261e}
 .note{color:#555;font-size:.9rem}
+.warn-banner{background:#fef7e0;border:1px solid #f9ab00;color:#6c4a00;padding:.75rem 1rem;border-radius:.4rem;margin:1rem 0}
 .table-wrap{overflow-x:auto;margin-top:.5rem}
 table{width:100%;border-collapse:collapse;font-size:.875rem;background:#fff}
 th,td{border:1px solid #ddd;padding:.4rem .5rem;text-align:left;vertical-align:top;word-break:break-word}

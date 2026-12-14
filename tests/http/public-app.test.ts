@@ -341,4 +341,39 @@ describe('public-https モードの /authorize', () => {
       expect(loc.searchParams.get('iss'), decision).toBe(`https://${HOST}`);
     }
   });
+
+  test('GET /authorize が locale (en / ja) に応じて描画され、ホットリロードに追従する', async () => {
+    const d = makeDeps({
+      v2: {
+        locale: 'en',
+        exposure: {
+          mode: 'public-https',
+          publicBaseUrl: `https://${HOST}`,
+          publicPort: 18443,
+          adminPort: 18444,
+        },
+      },
+    });
+    let currentCfg = d.cfg;
+    const a = createPublicApp({ ...d, getConfig: () => currentCfg });
+
+    const closedEn = await request(a).get(`/authorize?${authQuery}`).set('Host', HOST);
+    expect(closedEn.status).toBe(403);
+    expect(closedEn.text).toContain('<html lang="en">');
+    expect(closedEn.text).toContain('Pairing Window Closed');
+
+    d.pairing.open(10);
+    const openEn = await request(a).get(`/authorize?${authQuery}`).set('Host', HOST);
+    expect(openEn.status).toBe(200);
+    expect(openEn.text).toContain('<html lang="en">');
+    expect(openEn.text).toContain('Allow Gemini to connect to this PC?');
+    expect(openEn.text).toContain('Approve');
+
+    currentCfg = { ...currentCfg, locale: 'ja' };
+    const openJa = await request(a).get(`/authorize?${authQuery}`).set('Host', HOST);
+    expect(openJa.status).toBe(200);
+    expect(openJa.text).toContain('<html lang="ja">');
+    expect(openJa.text).toContain('Gemini からの接続を許可しますか？');
+    expect(openJa.text).toContain('許可する');
+  });
 });

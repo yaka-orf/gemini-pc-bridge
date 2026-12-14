@@ -4,10 +4,12 @@ import { hasProxyForwardingHeaders, isLoopbackHost } from '../auth/local-host.js
 import type { PairingManager } from '../auth/pairing.js';
 import { toBridgeConfigV2, type BridgeConfig, type BridgeConfigV2 } from '../config.js';
 import { randomToken, safeEqual } from '../crypto.js';
+import { t, type Locale } from '../i18n/index.js';
 import { SCOPE } from '../oauth/metadata.js';
 import type { TokenService } from '../oauth/tokens.js';
 import type { BridgeState } from '../state.js';
 import type { JobManager } from '../tools/jobs.js';
+import { BRIDGE_VERSION } from '../version.js';
 import {
   prunePending,
   redirectApproved,
@@ -48,6 +50,7 @@ export function createAdminApp(deps: AdminAppDeps): express.Express {
   const adminListener: 'tailnet' | 'admin' = isTailscale ? 'tailnet' : 'admin';
   const now = deps.now ?? Date.now;
   const startedAt = deps.startedAt ?? now();
+  const locale = (): Locale => getCfg().locale;
   const pending = new Map<string, PendingAuthorizeRequest>();
   const csrf = randomToken();
   const app = express();
@@ -163,14 +166,22 @@ export function createAdminApp(deps: AdminAppDeps): express.Express {
     if (isTailscale && tailscaleAllowedHosts) {
       const host = extractHostname(req.get('host'));
       if (!host || !tailscaleAllowedHosts.has(host)) {
+        const loc = locale();
         audit.append({ listener: 'tailnet', event: 'invalid_host', ok: false, detail: host ?? '(missing)' });
-        res.status(403).type('html').send(page('アクセスできません', '<p>許可されていないホスト名からの要求です。</p>'));
+        res
+          .status(403)
+          .type('html')
+          .send(page(t(loc, 'error.forbiddenTitle'), `<p>${escapeHtml(t(loc, 'error.invalidHost'))}</p>`, { lang: loc }));
         return;
       }
     } else {
       if (!isLoopbackHost(req.headers.host, resolveExpectedPort(req))) {
+        const loc = locale();
         audit.append({ listener: 'admin', event: 'invalid_host', ok: false, detail: req.headers.host ?? '(missing)' });
-        res.status(403).type('html').send(page('アクセスできません', '<p>ローカルループバック以外のホスト名からはアクセスできません。</p>'));
+        res
+          .status(403)
+          .type('html')
+          .send(page(t(loc, 'error.forbiddenTitle'), `<p>${escapeHtml(t(loc, 'error.loopbackOnly'))}</p>`, { lang: loc }));
         return;
       }
     }
@@ -187,22 +198,27 @@ export function createAdminApp(deps: AdminAppDeps): express.Express {
   }
 
   function forbid(res: Response, path: string): void {
+    const loc = locale();
     audit.append({ listener: adminListener, event: 'forbidden', ok: false, detail: path });
     res
       .status(403)
       .type('html')
-      .send(page('アクセスできません', '<p>この画面は、許可された Tailscale アカウントで tailnet 内から開いたときだけ使えます。</p>'));
+      .send(page(t(loc, 'error.forbiddenTitle'), `<p>${escapeHtml(t(loc, 'error.tailscaleOnly'))}</p>`, { lang: loc }));
   }
 
   if (isTailscale) {
     app.get('/authorize', (req: Request, res: Response) => {
       const login = ownerLogin(req);
       if (!login) return forbid(res, '/authorize');
+      const loc = locale();
       const v = validateAuthorizeQuery(req.query as Record<string, unknown>, initialCfg.clientId);
       if (!v.ok) {
         if (v.kind === 'bad_request') {
           audit.append({ listener: 'tailnet', event: 'authorize', ok: false, detail: 'invalid client_id or redirect_uri' });
-          res.status(400).type('html').send(page('接続を続けられません', '<p>クライアント ID または戻り先 URL が正しくありません。</p>'));
+          res
+            .status(400)
+            .type('html')
+            .send(page(t(loc, 'auth.invalidRequestTitle'), `<p>${escapeHtml(t(loc, 'auth.invalidClientOrRedirect'))}</p>`, { lang: loc }));
           return;
         }
         return redirectError(res, v.redirectUri, initialCfg.exposure.publicBaseUrl, v.error, v.state, v.description);
@@ -227,25 +243,26 @@ export function createAdminApp(deps: AdminAppDeps): express.Express {
         detail: `scope=${p.requestedScope ?? '(none)'} resource=${p.resource ?? '(none)'}`,
       });
       const rows = [
-        ['ログイン中', login],
-        ['クライアント ID', v.clientId],
-        ['要求スコープ', p.requestedScope ?? `(指定なし → ${SCOPE})`],
-        ['resource', p.resource ?? '(指定なし)'],
-        ['戻り先', v.redirectUri],
+        [t(loc, 'auth.label.login'), login],
+        [t(loc, 'auth.label.clientId'), v.clientId],
+        [t(loc, 'auth.label.requestedScope'), p.requestedScope ?? t(loc, 'auth.label.scopeDefault', { scope: SCOPE })],
+        [t(loc, 'auth.label.resource'), p.resource ?? t(loc, 'auth.label.none')],
+        [t(loc, 'auth.label.redirectUri'), v.redirectUri],
       ]
         .map(([k, val]) => `<dt>${escapeHtml(k)}</dt><dd>${escapeHtml(val)}</dd>`)
         .join('');
       const form = (decision: string, label: string, cls: string) =>
         `<form method="post" action="/authorize"><input type="hidden" name="request_id" value="${escapeHtml(id)}">` +
-        `<input type="hidden" name="decision" value="${decision}"><button class="${cls}" type="submit">${label}</button></form>`;
+        `<input type="hidden" name="decision" value="${decision}"><button class="${cls}" type="submit">${escapeHtml(label)}</button></form>`;
       res
         .type('html')
         .send(
           page(
-            'Gemini からの接続を許可しますか？',
-            `<p>許可すると、Gemini がこの PC で PowerShell の実行やファイルの読み書きを行えるようになります。変更を伴う操作は、Gemini 側で毎回確認が入ります。</p>` +
-              `<dl>${rows}</dl>${form('approve', '許可する', 'primary')}${form('deny', '拒否する', '')}` +
-              `<p class="note">この要求は 10 分で無効になります。</p>`,
+            t(loc, 'auth.consentTitle'),
+            `<p>${escapeHtml(t(loc, 'auth.consentIntroTailscale'))}</p>` +
+              `<dl>${rows}</dl>${form('approve', t(loc, 'auth.button.approve'), 'primary')}${form('deny', t(loc, 'auth.button.deny'), '')}` +
+              `<p class="note">${escapeHtml(t(loc, 'auth.expiryNote'))}</p>`,
+            { lang: loc },
           ),
         );
     });
@@ -253,12 +270,16 @@ export function createAdminApp(deps: AdminAppDeps): express.Express {
     app.post('/authorize', express.urlencoded({ extended: false }), (req: Request, res: Response) => {
       const login = ownerLogin(req);
       if (!login) return forbid(res, '/authorize');
+      const loc = locale();
       prunePending(pending, now());
       const body = (req.body ?? {}) as Record<string, unknown>;
       const id = str(body.request_id);
       const p = pending.get(id);
       if (!p) {
-        res.status(400).type('html').send(page('要求が見つかりません', '<p>期限切れか、すでに処理済みです。Gemini からもう一度接続してください。</p>'));
+        res
+          .status(400)
+          .type('html')
+          .send(page(t(loc, 'auth.notFoundTitle'), `<p>${escapeHtml(t(loc, 'auth.notFoundBody'))}</p>`, { lang: loc }));
         return;
       }
       if (p.login !== login) return forbid(res, '/authorize');
@@ -283,26 +304,42 @@ export function createAdminApp(deps: AdminAppDeps): express.Express {
     const login = ownerLogin(req);
     if (!login) return forbid(res, '/admin');
     const currentCfg = getCfg();
+    const loc = currentCfg.locale;
     const paused = state.isPaused();
     const conns = tokens.listConnections();
     const btn = (action: string, label: string, cls: string, extraHidden = '') =>
       `<form method="post" action="/admin/${action}"><input type="hidden" name="csrf" value="${escapeHtml(csrf)}">${extraHidden}` +
-      `<button class="${cls}" type="submit">${label}</button></form>`;
+      `<button class="${cls}" type="submit">${escapeHtml(label)}</button></form>`;
     const jobList = jobs ? jobs.list() : [];
     const runningJobsCount = jobList.filter((j) => j.status === 'running').length;
-    const rows = [
-      ['状態', paused ? '一時停止中（すべてのツール呼び出しを拒否）' : '稼働中'],
-      ['有効な接続', String(conns.length)],
-      ...(jobs ? [['実行中のジョブ', String(runningJobsCount)]] : []),
-      ['MCP URL', `${currentCfg.exposure.publicBaseUrl}/mcp`],
-      ['ログイン中', login],
+    const uptimeMs = Math.max(0, now() - startedAt);
+    const summaryRows = [
+      [t(loc, 'admin.label.version'), BRIDGE_VERSION],
+      [t(loc, 'admin.label.accessMode'), currentCfg.security.accessMode],
+      [t(loc, 'admin.label.toolProfile'), currentCfg.security.toolProfile],
+      [t(loc, 'admin.label.exposureMode'), currentCfg.exposure.mode],
+      [t(loc, 'admin.label.uptime'), formatDuration(uptimeMs)],
+      [t(loc, 'admin.label.status'), paused ? t(loc, 'admin.status.paused') : t(loc, 'admin.status.running')],
+      [t(loc, 'admin.label.activeConnections'), String(conns.length)],
+      ...(jobs ? [[t(loc, 'admin.label.runningJobs'), String(runningJobsCount)]] : []),
+      [t(loc, 'admin.label.mcpUrl'), `${currentCfg.exposure.publicBaseUrl}/mcp`],
+      [t(loc, 'admin.label.login'), login],
     ]
       .map(([k, v]) => `<dt>${escapeHtml(k)}</dt><dd>${escapeHtml(v)}</dd>`)
       .join('');
+    const warnBanner =
+      currentCfg.security.accessMode === 'workspace-only' && currentCfg.security.toolProfile === 'full'
+        ? `<div class="warn-banner">${escapeHtml(t(loc, 'admin.warn.workspaceShell'))}</div>`
+        : '';
     const pStatus = !isTailscale && pairing ? pairing.status() : { active: false, expiresAt: null };
     const pairingSection =
       !isTailscale && pStatus.active && pStatus.expiresAt !== null
-        ? `<p class="note">ペアリング開放中（有効期限: ${escapeHtml(new Date(pStatus.expiresAt).toLocaleString())}）</p>${btn('pair/clear', 'ペアリングを即時閉鎖', 'danger')}`
+        ? `<p class="note">${escapeHtml(
+            t(loc, 'admin.pairing.remaining', {
+              remaining: formatDuration(Math.max(0, pStatus.expiresAt - now())),
+              expiresAt: new Date(pStatus.expiresAt).toLocaleString(),
+            }),
+          )}</p>${btn('pair/clear', t(loc, 'admin.pairing.closeButton'), 'danger')}`
         : '';
     const sortedJobs = [...jobList]
       .sort((a, b) => {
@@ -314,8 +351,12 @@ export function createAdminApp(deps: AdminAppDeps): express.Express {
     const jobsSection = !jobs
       ? ''
       : sortedJobs.length === 0
-        ? '<h2>バックグラウンドジョブ</h2><p class="note">ジョブはありません。</p>'
-        : `<h2>バックグラウンドジョブ（直近 20 件）</h2><div class="table-wrap"><table><thead><tr><th>ID</th><th>状態</th><th>開始</th><th>所要時間</th><th>PID</th><th>終了コード</th><th>コマンド</th><th>操作</th></tr></thead><tbody>` +
+        ? `<h2>${escapeHtml(t(loc, 'jobs.heading'))}</h2><p class="note">${escapeHtml(t(loc, 'jobs.empty'))}</p>`
+        : `<h2>${escapeHtml(t(loc, 'jobs.headingRecent', { count: 20 }))}</h2><div class="table-wrap"><table><thead><tr>` +
+          `<th>${escapeHtml(t(loc, 'jobs.col.id'))}</th><th>${escapeHtml(t(loc, 'jobs.col.status'))}</th>` +
+          `<th>${escapeHtml(t(loc, 'jobs.col.started'))}</th><th>${escapeHtml(t(loc, 'jobs.col.duration'))}</th>` +
+          `<th>${escapeHtml(t(loc, 'jobs.col.pid'))}</th><th>${escapeHtml(t(loc, 'jobs.col.exitCode'))}</th>` +
+          `<th>${escapeHtml(t(loc, 'jobs.col.command'))}</th><th>${escapeHtml(t(loc, 'jobs.col.actions'))}</th></tr></thead><tbody>` +
           sortedJobs
             .map((j) => {
               const statusLabel = j.orphaned ? `${j.status} (orphan)` : j.status;
@@ -324,11 +365,11 @@ export function createAdminApp(deps: AdminAppDeps): express.Express {
               const exitCell = j.exitCode === null ? '' : escapeHtml(String(j.exitCode));
               const durCell = escapeHtml(formatDuration(j.durationMs));
               const cmd = j.command.length > 120 ? `${j.command.slice(0, 120)}…` : j.command;
-              const logLink = `<a href="/admin/jobs/${encodeURIComponent(j.id)}">ログ</a>`;
+              const logLink = `<a href="/admin/jobs/${encodeURIComponent(j.id)}">${escapeHtml(t(loc, 'jobs.action.log'))}</a>`;
               const actionCell =
                 j.status === 'running'
                   ? `<form method="post" action="/admin/jobs/stop"><input type="hidden" name="csrf" value="${escapeHtml(csrf)}">` +
-                    `<input type="hidden" name="id" value="${escapeHtml(j.id)}"><button class="danger" type="submit">停止</button></form> ${logLink}`
+                    `<input type="hidden" name="id" value="${escapeHtml(j.id)}"><button class="danger" type="submit">${escapeHtml(t(loc, 'jobs.action.stop'))}</button></form> ${logLink}`
                   : logLink;
               return (
                 `<tr><td class="mono nowrap">${escapeHtml(j.id)}</td><td class="nowrap"><span class="${statusCls}">${escapeHtml(statusLabel)}</span></td>` +
@@ -340,8 +381,12 @@ export function createAdminApp(deps: AdminAppDeps): express.Express {
           '</tbody></table></div>';
     const connSection =
       conns.length === 0
-        ? '<h2>接続一覧</h2><p class="note">有効な接続はありません。</p>'
-        : `<h2>接続一覧</h2><div class="table-wrap"><table><thead><tr><th>ID</th><th>Client</th><th>Scope</th><th>Resource</th><th>作成</th><th>最終使用</th><th>Access</th><th>操作</th></tr></thead><tbody>` +
+        ? `<h2>${escapeHtml(t(loc, 'conn.heading'))}</h2><p class="note">${escapeHtml(t(loc, 'conn.empty'))}</p>`
+        : `<h2>${escapeHtml(t(loc, 'conn.heading'))}</h2><div class="table-wrap"><table><thead><tr>` +
+          `<th>${escapeHtml(t(loc, 'conn.col.id'))}</th><th>${escapeHtml(t(loc, 'conn.col.client'))}</th>` +
+          `<th>${escapeHtml(t(loc, 'conn.col.scope'))}</th><th>${escapeHtml(t(loc, 'conn.col.resource'))}</th>` +
+          `<th>${escapeHtml(t(loc, 'conn.col.created'))}</th><th>${escapeHtml(t(loc, 'conn.col.lastUsed'))}</th>` +
+          `<th>${escapeHtml(t(loc, 'conn.col.access'))}</th><th>${escapeHtml(t(loc, 'conn.col.actions'))}</th></tr></thead><tbody>` +
           conns
             .map(
               (c) =>
@@ -349,7 +394,7 @@ export function createAdminApp(deps: AdminAppDeps): express.Express {
                 `<td class="mono">${escapeHtml(c.resource ?? '(none)')}</td><td class="mono nowrap">${escapeHtml(new Date(c.createdAt).toLocaleString())}</td>` +
                 `<td class="mono nowrap">${escapeHtml(new Date(c.lastUsedAt).toLocaleString())}</td><td class="nowrap">${escapeHtml(String(c.activeAccessTokens))}</td>` +
                 `<td class="nowrap"><form method="post" action="/admin/revoke"><input type="hidden" name="csrf" value="${escapeHtml(csrf)}">` +
-                `<input type="hidden" name="id" value="${escapeHtml(c.id)}"><button class="danger" type="submit">失効</button></form></td></tr>`,
+                `<input type="hidden" name="id" value="${escapeHtml(c.id)}"><button class="danger" type="submit">${escapeHtml(t(loc, 'conn.action.revoke'))}</button></form></td></tr>`,
             )
             .join('') +
           '</tbody></table></div>';
@@ -365,24 +410,33 @@ export function createAdminApp(deps: AdminAppDeps): express.Express {
     });
     const filterForm =
       `<form method="get" action="/admin" class="filter-bar">` +
-      `<select name="only" aria-label="表示対象">` +
-      `<option value="all"${onlyMode === 'all' ? ' selected' : ''}>すべて</option>` +
-      `<option value="error"${onlyMode === 'error' ? ' selected' : ''}>エラーのみ</option>` +
+      `<select name="only" aria-label="${escapeHtml(t(loc, 'audit.filter.targetAria'))}">` +
+      `<option value="all"${onlyMode === 'all' ? ' selected' : ''}>${escapeHtml(t(loc, 'audit.filter.all'))}</option>` +
+      `<option value="error"${onlyMode === 'error' ? ' selected' : ''}>${escapeHtml(t(loc, 'audit.filter.errorsOnly'))}</option>` +
       `</select>` +
-      `<input type="search" name="q" value="${escapeHtml(filterQuery)}" placeholder="ツール名・キーワード">` +
-      `<select name="limit" aria-label="表示件数">` +
+      `<input type="search" name="q" value="${escapeHtml(filterQuery)}" placeholder="${escapeHtml(t(loc, 'audit.filter.queryPlaceholder'))}">` +
+      `<select name="limit" aria-label="${escapeHtml(t(loc, 'audit.filter.limitAria'))}">` +
       [50, 100, 200]
-        .map((n) => `<option value="${n}"${auditLimit === n ? ' selected' : ''}>${n} 件</option>`)
+        .map((n) => `<option value="${n}"${auditLimit === n ? ' selected' : ''}>${escapeHtml(t(loc, 'audit.filter.limitOption', { n }))}</option>`)
         .join('') +
       `</select>` +
-      `<button type="submit">絞り込み</button>` +
-      (onlyMode === 'error' || filterQuery || auditLimit !== 50 ? `<a href="/admin">クリア</a>` : '') +
+      `<button type="submit">${escapeHtml(t(loc, 'audit.filter.submit'))}</button>` +
+      (onlyMode === 'error' || filterQuery || auditLimit !== 50 ? `<a href="/admin">${escapeHtml(t(loc, 'audit.filter.clear'))}</a>` : '') +
       `</form>`;
-    const auditHeading = `<h2>最近の操作（${onlyMode === 'error' ? 'エラーのみ / ' : ''}最大 ${auditLimit} 件）</h2>`;
+    const auditHeading = `<h2>${escapeHtml(
+      t(loc, 'audit.heading', {
+        prefix: onlyMode === 'error' ? t(loc, 'audit.headingErrorsPrefix') : '',
+        limit: auditLimit,
+      }),
+    )}</h2>`;
     const auditSection =
       recent.length === 0
-        ? `${auditHeading}${filterForm}<p class="note">該当する記録はありません。</p>`
-        : `${auditHeading}${filterForm}<div class="table-wrap"><table><thead><tr><th>時刻</th><th>listener</th><th>event</th><th>tool</th><th>ok</th><th>終了コード</th><th>所要時間</th><th>args / 詳細</th></tr></thead><tbody>` +
+        ? `${auditHeading}${filterForm}<p class="note">${escapeHtml(t(loc, 'audit.empty'))}</p>`
+        : `${auditHeading}${filterForm}<div class="table-wrap"><table><thead><tr>` +
+          `<th>${escapeHtml(t(loc, 'audit.col.time'))}</th><th>${escapeHtml(t(loc, 'audit.col.listener'))}</th>` +
+          `<th>${escapeHtml(t(loc, 'audit.col.event'))}</th><th>${escapeHtml(t(loc, 'audit.col.tool'))}</th>` +
+          `<th>${escapeHtml(t(loc, 'audit.col.ok'))}</th><th>${escapeHtml(t(loc, 'audit.col.exitCode'))}</th>` +
+          `<th>${escapeHtml(t(loc, 'audit.col.duration'))}</th><th>${escapeHtml(t(loc, 'audit.col.detail'))}</th></tr></thead><tbody>` +
           recent
             .map((e) => {
               const okCell =
@@ -405,18 +459,20 @@ export function createAdminApp(deps: AdminAppDeps): express.Express {
       .type('html')
       .send(
         page(
-          'Gemini PC Bridge 管理',
-          `<dl>${rows}</dl>` +
+          t(loc, 'admin.title'),
+          warnBanner +
+            `<dl>${summaryRows}</dl>` +
             pairingSection +
             (paused
-              ? btn('resume', '再開する', 'primary')
-              : btn('pause', '一時停止する', '') +
-                (jobs ? btn('pause', '一時停止＋実行中ジョブをすべて停止', 'danger', '<input type="hidden" name="stop_jobs" value="1">') : '')) +
-            btn('revoke-all', 'すべての接続を失効させる', 'danger') +
-            `<p class="note">失効させると、Gemini から再接続して同意し直すまで操作できません。</p>` +
+              ? btn('resume', t(loc, 'admin.button.resume'), 'primary')
+              : btn('pause', t(loc, 'admin.button.pause'), '') +
+                (jobs ? btn('pause', t(loc, 'admin.button.pauseAndStopJobs'), 'danger', '<input type="hidden" name="stop_jobs" value="1">') : '')) +
+            btn('revoke-all', t(loc, 'admin.button.revokeAll'), 'danger') +
+            `<p class="note">${escapeHtml(t(loc, 'admin.note.revokeAll'))}</p>` +
             jobsSection +
             connSection +
             auditSection,
+          { lang: loc },
         ),
       );
   });
@@ -424,9 +480,19 @@ export function createAdminApp(deps: AdminAppDeps): express.Express {
   app.get('/admin/jobs/:id', (req: Request, res: Response) => {
     const login = ownerLogin(req);
     if (!login) return forbid(res, '/admin/jobs');
+    const loc = locale();
     const id = str(req.params.id);
     if (!jobs || !/^[A-Za-z0-9_-]{1,64}$/.test(id)) {
-      res.status(404).type('html').send(page('見つかりません', '<p>ジョブが見つかりません。</p><p><a href="/admin">管理画面に戻る</a></p>'));
+      res
+        .status(404)
+        .type('html')
+        .send(
+          page(
+            t(loc, 'error.notFoundTitle'),
+            `<p>${escapeHtml(t(loc, 'error.jobNotFound'))}</p><p><a href="/admin">${escapeHtml(t(loc, 'error.backToAdmin'))}</a></p>`,
+            { lang: loc },
+          ),
+        );
       return;
     }
     const q = req.query as Record<string, unknown>;
@@ -434,39 +500,49 @@ export function createAdminApp(deps: AdminAppDeps): express.Express {
     const tailChars = Number.isFinite(rawTail) ? Math.min(200_000, Math.max(1000, rawTail)) : 50_000;
     const job = jobs.get(id, { tailChars });
     if (!job) {
-      res.status(404).type('html').send(page('見つかりません', '<p>ジョブが見つかりません。</p><p><a href="/admin">管理画面に戻る</a></p>'));
+      res
+        .status(404)
+        .type('html')
+        .send(
+          page(
+            t(loc, 'error.notFoundTitle'),
+            `<p>${escapeHtml(t(loc, 'error.jobNotFound'))}</p><p><a href="/admin">${escapeHtml(t(loc, 'error.backToAdmin'))}</a></p>`,
+            { lang: loc },
+          ),
+        );
       return;
     }
     const metaRows: Array<[string, string]> = [
-      ['ID', job.id],
-      ['状態', job.orphaned ? `${job.status} (orphan)` : job.status],
-      ['開始', formatLocalTime(job.startedAt)],
-      ...(job.endedAt ? [['終了', formatLocalTime(job.endedAt)] as [string, string]] : []),
-      ['所要時間', formatDuration(job.durationMs)],
-      ['PID', job.pid === undefined ? '(none)' : String(job.pid)],
-      ['終了コード', job.exitCode === null ? '(running)' : String(job.exitCode)],
-      ['作業フォルダー', job.cwd],
-      ['ログサイズ', `${job.logBytes.toLocaleString()} bytes`],
+      [t(loc, 'jobs.col.id'), job.id],
+      [t(loc, 'jobs.col.status'), job.orphaned ? `${job.status} (orphan)` : job.status],
+      [t(loc, 'jobs.col.started'), formatLocalTime(job.startedAt)],
+      ...(job.endedAt ? [[t(loc, 'jobs.detail.ended'), formatLocalTime(job.endedAt)] as [string, string]] : []),
+      [t(loc, 'jobs.col.duration'), formatDuration(job.durationMs)],
+      [t(loc, 'jobs.col.pid'), job.pid === undefined ? '(none)' : String(job.pid)],
+      [t(loc, 'jobs.col.exitCode'), job.exitCode === null ? '(running)' : String(job.exitCode)],
+      [t(loc, 'jobs.detail.cwd'), job.cwd],
+      [t(loc, 'jobs.detail.logSize'), `${job.logBytes.toLocaleString()} bytes`],
     ];
     const dl = metaRows.map(([k, v]) => `<dt>${escapeHtml(k)}</dt><dd class="mono">${escapeHtml(v)}</dd>`).join('');
     const stopForm =
       job.status === 'running'
         ? `<form method="post" action="/admin/jobs/stop"><input type="hidden" name="csrf" value="${escapeHtml(csrf)}">` +
-          `<input type="hidden" name="id" value="${escapeHtml(job.id)}"><button class="danger" type="submit">このジョブを停止</button></form>`
+          `<input type="hidden" name="id" value="${escapeHtml(job.id)}"><button class="danger" type="submit">${escapeHtml(t(loc, 'jobs.detail.stopButton'))}</button></form>`
         : '';
     const noteHtml = job.note ? `<p class="note">${escapeHtml(job.note)}</p>` : '';
-    const logContent = job.outputTail ? escapeHtml(job.outputTail) : '(出力はまだありません)';
+    const logContent = job.outputTail ? escapeHtml(job.outputTail) : escapeHtml(t(loc, 'jobs.detail.noOutput'));
     res
       .type('html')
       .send(
         page(
-          `ジョブ ${job.id}`,
-          `<p><a href="/admin">← 管理画面に戻る</a></p>` +
+          t(loc, 'jobs.detail.title', { id: job.id }),
+          `<p><a href="/admin">${escapeHtml(t(loc, 'error.backToAdminArrow'))}</a></p>` +
             `<dl>${dl}</dl>${stopForm}${noteHtml}` +
-            `<h2>コマンド</h2><pre class="log-full">${escapeHtml(job.command)}</pre>` +
-            `<h2>出力（末尾最大 ${tailChars.toLocaleString()} 文字）</h2>` +
-            `<p class="note"><a href="/admin/jobs/${encodeURIComponent(job.id)}?tail=50000">50,000 文字</a> / <a href="/admin/jobs/${encodeURIComponent(job.id)}?tail=200000">200,000 文字</a></p>` +
+            `<h2>${escapeHtml(t(loc, 'jobs.detail.commandHeading'))}</h2><pre class="log-full">${escapeHtml(job.command)}</pre>` +
+            `<h2>${escapeHtml(t(loc, 'jobs.detail.outputHeading', { chars: tailChars.toLocaleString() }))}</h2>` +
+            `<p class="note"><a href="/admin/jobs/${encodeURIComponent(job.id)}?tail=50000">${escapeHtml(t(loc, 'jobs.detail.charsLink', { chars: '50,000' }))}</a> / <a href="/admin/jobs/${encodeURIComponent(job.id)}?tail=200000">${escapeHtml(t(loc, 'jobs.detail.charsLink', { chars: '200,000' }))}</a></p>` +
             `<pre class="log-full">${logContent}</pre>`,
+          { lang: loc },
         ),
       );
   });
@@ -477,8 +553,12 @@ export function createAdminApp(deps: AdminAppDeps): express.Express {
       if (!ownerLogin(req)) return forbid(res, `/admin/${name}`);
       const token = str((req.body ?? {}).csrf);
       if (!token || !safeEqual(token, csrf)) {
+        const loc = locale();
         audit.append({ listener: adminListener, event: `admin_${name}`, ok: false, detail: 'csrf mismatch' });
-        res.status(403).type('html').send(page('操作できません', '<p>画面を開き直してから操作してください。</p>'));
+        res
+          .status(403)
+          .type('html')
+          .send(page(t(loc, 'error.csrfTitle'), `<p>${escapeHtml(t(loc, 'error.csrfBody'))}</p>`, { lang: loc }));
         return;
       }
       const outcome = await run(req);
@@ -533,11 +613,13 @@ export function createAdminApp(deps: AdminAppDeps): express.Express {
   registerIconRoutes(app);
 
   app.use((_req, res) => {
-    res.status(404).type('html').send(page('見つかりません', '<p>このページはありません。</p>'));
+    const loc = locale();
+    res.status(404).type('html').send(page(t(loc, 'error.notFoundTitle'), `<p>${escapeHtml(t(loc, 'error.pageNotFound'))}</p>`, { lang: loc }));
   });
   app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
+    const loc = locale();
     audit.append({ listener: adminListener, event: 'error', ok: false, detail: safeErrorDetail(err) });
-    res.status(400).type('html').send(page('エラー', '<p>要求を処理できませんでした。</p>'));
+    res.status(400).type('html').send(page(t(loc, 'error.genericTitle'), `<p>${escapeHtml(t(loc, 'error.genericBody'))}</p>`, { lang: loc }));
   });
   return app;
 }

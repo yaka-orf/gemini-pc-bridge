@@ -29,6 +29,7 @@ import type { SkillCatalog } from '../tools/skills.js';
 import { querySqlite } from '../tools/sqlite.js';
 import { getSystemInfo } from '../tools/system.js';
 import type { Semaphore } from '../util/limits.js';
+import { BRIDGE_VERSION } from '../version.js';
 import { buildServerInstructions } from './instructions.js';
 
 export { CHANGE_TOOL_NAMES, READ_ONLY_TOOL_NAMES, TOOL_NAMES };
@@ -90,7 +91,7 @@ export function createMcpServer(ctx: ToolContext, caller: { tokenId: string }): 
     {
       name: 'gemini-pc-bridge',
       title: 'Gemini PC Bridge',
-      version: '0.1.0',
+      version: BRIDGE_VERSION,
     },
     { instructions: buildServerInstructions(ws, devSkills, envInfo) },
   );
