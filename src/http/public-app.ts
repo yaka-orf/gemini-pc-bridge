@@ -1,42 +1,242 @@
 import express, { type NextFunction, type Request, type Response, type Router } from 'express';
 import type { AuditLog } from '../audit.js';
-import type { BridgeConfig } from '../config.js';
+import { isExactHost } from '../auth/local-host.js';
+import type { PairingManager } from '../auth/pairing.js';
+import { toBridgeConfigV2, type BridgeConfig, type BridgeConfigV2 } from '../config.js';
+import { randomToken, safeEqual } from '../crypto.js';
 import { authenticateClient, parseClientCredentials } from '../oauth/clients.js';
 import { OAuthError } from '../oauth/errors.js';
-import { authServerMetadata, protectedResourceMetadata } from '../oauth/metadata.js';
+import { authServerMetadata, protectedResourceMetadata, SCOPE } from '../oauth/metadata.js';
 import type { TokenResponse, TokenService } from '../oauth/tokens.js';
 import { FailureRateLimiter } from '../util/limits.js';
+import {
+  optStr,
+  prunePending,
+  redirectApproved,
+  redirectError,
+  setPendingBounded,
+  str,
+  validateAuthorizeQuery,
+  type PendingAuthorizeRequest,
+} from './authorize-shared.js';
+import { escapeHtml, page } from './html.js';
 
 export interface PublicAppDeps {
-  cfg: BridgeConfig;
+  cfg: BridgeConfig | BridgeConfigV2;
+  getConfig?: () => BridgeConfigV2;
   /** Current client secret hash; defaults to the one in cfg. */
   clientSecretHash?: () => string;
   tokens: TokenService;
   audit: AuditLog;
   authFailureLimiter?: FailureRateLimiter;
+  pairing?: PairingManager;
+  now?: () => number;
+}
+
+const PUBLIC_AUTHORIZE_CSP = "default-src 'none'; style-src 'unsafe-inline'; form-action 'self' https:; frame-ancestors 'none'";
+
+function setAuthorizeSecurityHeaders(res: Response): void {
+  res.set('Cache-Control', 'no-store');
+  res.set('X-Frame-Options', 'DENY');
+  res.set('Content-Security-Policy', PUBLIC_AUTHORIZE_CSP);
 }
 
 /**
- * Listener exposed to the internet through Tailscale Funnel. It deliberately has
- * no consent or admin routes, and no icons: those exist only on the tailnet listener.
+ * Listener exposed to the internet through Tailscale Funnel or a generic HTTPS tunnel/reverse proxy.
+ * - `tailscale` mode: strictly 6 routes (no consent, admin, or icon routes).
+ * - `public-https` mode: strictly 8 routes (adds GET/POST /authorize protected by on-demand pairing; still no admin or icon routes).
  */
 export function createPublicApp(deps: PublicAppDeps, mcpRouter?: Router): express.Express {
-  const { cfg, tokens, audit } = deps;
+  const { tokens, audit, pairing } = deps;
+  const getCfg = deps.getConfig ?? (() => toBridgeConfigV2(deps.cfg));
+  const initialCfg = getCfg();
+  const now = deps.now ?? Date.now;
   const limiter = deps.authFailureLimiter ?? new FailureRateLimiter();
-  const currentHash = deps.clientSecretHash ?? (() => cfg.clientSecretHash);
+  const currentHash = deps.clientSecretHash ?? (() => getCfg().clientSecretHash);
   const authenticate = (creds: ReturnType<typeof parseClientCredentials>) =>
-    authenticateClient({ ...cfg, clientSecretHash: currentHash() }, creds);
+    authenticateClient({ ...getCfg(), clientSecretHash: currentHash() }, creds);
   const app = express();
   app.disable('x-powered-by');
 
-  const prm = protectedResourceMetadata(cfg);
+  const prm = protectedResourceMetadata(initialCfg);
   app.get(['/.well-known/oauth-protected-resource', '/.well-known/oauth-protected-resource/mcp'], (_req, res) => {
     res.json(prm);
   });
-  const asm = authServerMetadata(cfg);
+  const asm = authServerMetadata(initialCfg);
   app.get('/.well-known/oauth-authorization-server', (_req, res) => {
     res.json(asm);
   });
+
+  if (initialCfg.exposure.mode === 'public-https') {
+    const publicBaseUrl = initialCfg.exposure.publicBaseUrl;
+    const expectedHost = new URL(publicBaseUrl).host;
+    const pending = new Map<string, PendingAuthorizeRequest>();
+
+    const renderConsentForm = (id: string, entry: PendingAuthorizeRequest, errorMsg?: string): string => {
+      const rows = [
+        ['クライアント ID', entry.clientId],
+        ['要求スコープ', entry.requestedScope ?? `(指定なし → ${SCOPE})`],
+        ['resource', entry.resource ?? '(指定なし)'],
+        ['戻り先', entry.redirectUri],
+      ]
+        .map(([k, v]) => `<dt>${escapeHtml(k)}</dt><dd>${escapeHtml(v)}</dd>`)
+        .join('');
+      const errHtml = errorMsg ? `<p class="badge-ng">${escapeHtml(errorMsg)}</p>` : '';
+      return page(
+        'Gemini からの接続を許可しますか？',
+        errHtml +
+          `<p>PC 上で <code>gemini-pc-bridge pair</code> を実行して表示されたペアリングコードを入力してください。</p>` +
+          `<dl>${rows}</dl>` +
+          `<form method="post" action="/authorize">` +
+          `<input type="hidden" name="request_id" value="${escapeHtml(id)}">` +
+          `<input type="hidden" name="csrf" value="${escapeHtml(entry.csrf ?? '')}">` +
+          `<p><label>ペアリングコード: <input type="text" name="pairing_code" autocomplete="one-time-code" required></label></p>` +
+          `<button class="primary" type="submit" name="decision" value="approve">許可する</button> ` +
+          `<button type="submit" name="decision" value="deny">拒否する</button>` +
+          `</form>` +
+          `<p class="note">この要求は 10 分で無効になります。</p>`,
+        { includeIcons: false },
+      );
+    };
+
+    app.get('/authorize', (req: Request, res: Response) => {
+      setAuthorizeSecurityHeaders(res);
+      if (!isExactHost(req.headers.host, expectedHost)) {
+        audit.append({ listener: 'public', event: 'invalid_host', ok: false, detail: req.headers.host ?? '(missing)' });
+        res.status(403).type('html').send(page('アクセスできません', '<p>許可されていないホスト名からの要求です。</p>', { includeIcons: false }));
+        return;
+      }
+      if (!pairing || !pairing.isActive()) {
+        audit.append({ listener: 'public', event: 'authorize_closed', ok: false, detail: 'pairing_inactive' });
+        res
+          .status(403)
+          .type('html')
+          .send(
+            page(
+              'ペアリング待機中ではありません',
+              '<p>現在、認可は閉じています。PC 上で <code>gemini-pc-bridge pair</code> を実行してからもう一度開いてください。</p>',
+              { includeIcons: false },
+            ),
+          );
+        return;
+      }
+      const v = validateAuthorizeQuery(req.query as Record<string, unknown>, initialCfg.clientId);
+      if (!v.ok) {
+        if (v.kind === 'bad_request') {
+          audit.append({ listener: 'public', event: 'authorize', ok: false, detail: 'invalid client_id or redirect_uri' });
+          res
+            .status(400)
+            .type('html')
+            .send(page('接続を続けられません', '<p>クライアント ID または戻り先 URL が正しくありません。</p>', { includeIcons: false }));
+          return;
+        }
+        return redirectError(res, v.redirectUri, publicBaseUrl, v.error, v.state, v.description);
+      }
+      prunePending(pending, now());
+      const id = randomToken();
+      const entry: PendingAuthorizeRequest = {
+        csrf: randomToken(),
+        clientId: v.clientId,
+        redirectUri: v.redirectUri,
+        codeChallenge: v.codeChallenge,
+        state: v.state,
+        requestedScope: v.requestedScope,
+        resource: v.resource,
+        createdAt: now(),
+      };
+      setPendingBounded(pending, id, entry);
+      audit.append({
+        listener: 'public',
+        event: 'authorize_view',
+        ok: true,
+        detail: `scope=${entry.requestedScope ?? '(none)'} resource=${entry.resource ?? '(none)'}`,
+      });
+      res.type('html').send(renderConsentForm(id, entry));
+    });
+
+    app.post('/authorize', express.urlencoded({ extended: false }), (req: Request, res: Response) => {
+      setAuthorizeSecurityHeaders(res);
+      // 1. Host exact match
+      if (!isExactHost(req.headers.host, expectedHost)) {
+        audit.append({ listener: 'public', event: 'invalid_host', ok: false, detail: req.headers.host ?? '(missing)' });
+        res.status(403).type('html').send(page('アクセスできません', '<p>許可されていないホスト名からの要求です。</p>', { includeIcons: false }));
+        return;
+      }
+      // 2. Pairing active check
+      if (!pairing || !pairing.isActive()) {
+        audit.append({ listener: 'public', event: 'authorize_closed', ok: false, detail: 'pairing_inactive' });
+        res
+          .status(403)
+          .type('html')
+          .send(
+            page(
+              'ペアリング待機中ではありません',
+              '<p>現在、認可は閉じています。PC 上で <code>gemini-pc-bridge pair</code> を実行してからもう一度開いてください。</p>',
+              { includeIcons: false },
+            ),
+          );
+        return;
+      }
+      // 3. Pending request check
+      prunePending(pending, now());
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      const id = str(body.request_id);
+      const entry = pending.get(id);
+      if (!entry) {
+        res
+          .status(400)
+          .type('html')
+          .send(page('要求が見つかりません', '<p>期限切れか、すでに処理済みです。Gemini からもう一度接続してください。</p>', { includeIcons: false }));
+        return;
+      }
+      // 4. CSRF check
+      const csrfToken = str(body.csrf);
+      if (!csrfToken || !entry.csrf || !safeEqual(csrfToken, entry.csrf)) {
+        audit.append({ listener: 'public', event: 'authorize', ok: false, detail: 'csrf mismatch' });
+        res
+          .status(403)
+          .type('html')
+          .send(page('操作できません', '<p>画面を開き直してから操作してください。</p>', { includeIcons: false }));
+        return;
+      }
+      // 5. Pairing code verification (atomic consume on success; invalidate on 3rd failure)
+      const verify = pairing.verifyAndConsume(str(body.pairing_code));
+      if (!verify.ok) {
+        if (verify.invalidated) {
+          pending.delete(id);
+          audit.append({ listener: 'public', event: 'pairing_invalidated', ok: false, detail: 'max_attempts_exceeded' });
+          res
+            .status(403)
+            .type('html')
+            .send(
+              page(
+                'ペアリングが無効になりました',
+                '<p>ペアリングコードの誤入力が上限に達したため破棄されました。PC 上で <code>gemini-pc-bridge pair</code> を再実行してください。</p>',
+                { includeIcons: false },
+              ),
+            );
+          return;
+        }
+        res.status(403).type('html').send(renderConsentForm(id, entry, 'ペアリングコードが一致しません。もう一度入力してください。'));
+        return;
+      }
+      // 6. Consumed: issue code on approve, access_denied otherwise
+      pending.delete(id);
+      if (str(body.decision) !== 'approve') {
+        audit.append({ listener: 'public', event: 'authorize', ok: false, detail: 'denied by owner' });
+        return redirectError(res, entry.redirectUri, publicBaseUrl, 'access_denied', entry.state);
+      }
+      const code = tokens.issueAuthCode({
+        clientId: entry.clientId,
+        redirectUri: entry.redirectUri,
+        codeChallenge: entry.codeChallenge,
+        scope: SCOPE,
+        resource: entry.resource,
+      });
+      audit.append({ listener: 'public', event: 'authorize', ok: true, detail: 'approved' });
+      redirectApproved(res, entry.redirectUri, publicBaseUrl, code, entry.state);
+    });
+  }
 
   const bodyParsers = [express.urlencoded({ extended: false }), express.json()];
 
@@ -136,14 +336,6 @@ function safeErrorDetail(err: unknown): string {
     return parts.join(' ');
   }
   return 'unknown error';
-}
-
-function str(v: unknown): string {
-  return typeof v === 'string' ? v : '';
-}
-
-function optStr(v: unknown): string | undefined {
-  return typeof v === 'string' && v.length > 0 ? v : undefined;
 }
 
 function errorCode(e: unknown): string {

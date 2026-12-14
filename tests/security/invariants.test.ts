@@ -13,14 +13,16 @@ import express from 'express';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { afterAll, beforeAll, describe, expect, test } from 'vitest';
 import { saveConfig } from '../../src/config.js';
+import { createAdminApp } from '../../src/http/admin-app.js';
 import { createPublicApp } from '../../src/http/public-app.js';
 import { startBridge } from '../../src/main.js';
 import { CHANGE_TOOL_NAMES, createMcpServer, READ_ONLY_TOOL_NAMES, type ToolContext } from '../../src/mcp/server.js';
 import { defaultDenyRules, isReadDenied } from '../../src/security/deny.js';
 import { JobManager } from '../../src/tools/jobs.js';
 import { Semaphore } from '../../src/util/limits.js';
-import { makeConfig, tempDir } from '../helpers.js';
-import { makeDeps } from '../http/fixtures.js';
+import { makeConfig, tempDir, TEST_CLIENT_ID } from '../helpers.js';
+import { CHALLENGE, makeDeps, REDIRECT } from '../http/fixtures.js';
+import request from 'supertest';
 
 /** Tools that change the PC. Gemini must show its confirmation screen before each call. */
 const PINNED_CHANGE_TOOLS = ['run_powershell', 'start_job', 'stop_job', 'write_text_file', 'write_text_files', 'edit_text_file', 'edit_text_files'];
@@ -250,5 +252,121 @@ describe('待ち受けと入口の分離', () => {
     } finally {
       await b.close();
     }
+  });
+});
+
+const PINNED_PUBLIC_HTTPS_ROUTES = [
+  ...PINNED_PUBLIC_ROUTES,
+  'GET /authorize',
+  'POST /authorize',
+].sort();
+
+describe('public-https モードおよび /internal/* の不変条件（M2）', () => {
+  const HOST = 'bridge.example.com';
+  const authQuery = new URLSearchParams({
+    response_type: 'code',
+    client_id: TEST_CLIENT_ID,
+    redirect_uri: REDIRECT,
+    code_challenge: CHALLENGE,
+    code_challenge_method: 'S256',
+    state: 'inv-1',
+  }).toString();
+
+  function makePublicHttpsFixture() {
+    return makeDeps({
+      v2: {
+        exposure: {
+          mode: 'public-https',
+          publicBaseUrl: `https://${HOST}`,
+          publicPort: 18443,
+          adminPort: 18444,
+        },
+      },
+    });
+  }
+
+  test('public-https の公開側ルートは 8 ルートに完全固定され、/admin とアイコンは 404', async () => {
+    const d = makePublicHttpsFixture();
+    const mcpRouter = express.Router();
+    const pubApp = createPublicApp(d, mcpRouter);
+    expect(routeTable(pubApp)).toEqual(PINNED_PUBLIC_HTTPS_ROUTES);
+    for (const p of ['/admin', '/favicon.ico', '/icon.png', '/icon.svg']) {
+      expect((await request(pubApp).get(p)).status, p).toBe(404);
+    }
+  });
+
+  test('未ペアリング時の GET/POST /authorize・不正 Host・3 回誤入力失効・単回消費・Admin 不正 Host を強制する', async () => {
+    const d = makePublicHttpsFixture();
+    const pubApp = createPublicApp(d);
+    const admApp = createAdminApp({ ...d, expectedPort: 18444 });
+
+    expect((await request(pubApp).get(`/authorize?${authQuery}`).set('Host', HOST)).status).toBe(403);
+    expect((await request(pubApp).post('/authorize').set('Host', HOST).type('form').send({})).status).toBe(403);
+    expect((await request(pubApp).get(`/authorize?${authQuery}`).set('Host', 'evil.example.com')).status).toBe(403);
+    expect((await request(admApp).get('/admin').set('Host', HOST)).status).toBe(403);
+
+    // 3 回誤入力で即時失効 -> 4 回目は正しいコードでも 403
+    const opened = d.pairing.open(10);
+    const view = await request(pubApp).get(`/authorize?${authQuery}`).set('Host', HOST);
+    const reqId = /name="request_id" value="([^"]+)"/.exec(view.text)![1]!;
+    const csrf = /name="csrf" value="([^"]+)"/.exec(view.text)![1]!;
+    for (let i = 0; i < 3; i++) {
+      const r = await request(pubApp)
+        .post('/authorize')
+        .set('Host', HOST)
+        .type('form')
+        .send({ request_id: reqId, csrf, pairing_code: 'AAAA-BBBB-CCCC-DDDD-EEEE-FFFF', decision: 'approve' });
+      expect(r.status).toBe(403);
+    }
+    expect(
+      (await request(pubApp).post('/authorize').set('Host', HOST).type('form').send({ request_id: reqId, csrf, pairing_code: opened.code, decision: 'approve' }))
+        .status,
+    ).toBe(403);
+
+    // 1 回承認後は再利用不可
+    const opened2 = d.pairing.open(10);
+    const view2 = await request(pubApp).get(`/authorize?${authQuery}`).set('Host', HOST);
+    const reqId2 = /name="request_id" value="([^"]+)"/.exec(view2.text)![1]!;
+    const csrf2 = /name="csrf" value="([^"]+)"/.exec(view2.text)![1]!;
+    const ok = await request(pubApp)
+      .post('/authorize')
+      .set('Host', HOST)
+      .type('form')
+      .send({ request_id: reqId2, csrf: csrf2, pairing_code: opened2.code, decision: 'approve' });
+    expect(ok.status).toBe(302);
+    expect(
+      (await request(pubApp).post('/authorize').set('Host', HOST).type('form').send({ request_id: reqId2, csrf: csrf2, pairing_code: opened2.code, decision: 'approve' }))
+        .status,
+    ).toBe(403);
+  });
+
+  test('/internal/* は両モードで Host・プロキシヘッダー・Bearer runtime.token の 3 重拒否を強制する', async () => {
+    for (const d of [makeDeps(), makePublicHttpsFixture()]) {
+      const admApp = createAdminApp({ ...d, expectedPort: 18444 });
+      const auth = `Bearer ${d.runtimeToken}`;
+      expect((await request(admApp).get('/internal/status').set('Host', 'h.example.ts.net:9443').set('Authorization', auth)).status).toBe(403);
+      expect(
+        (await request(admApp).get('/internal/status').set('Host', '127.0.0.1:18444').set('Tailscale-User-Login', 'owner@example.com').set('Authorization', auth))
+          .status,
+      ).toBe(403);
+      expect(
+        (await request(admApp).get('/internal/status').set('Host', '127.0.0.1:18444').set('X-Forwarded-For', '1.2.3.4').set('Authorization', auth)).status,
+      ).toBe(403);
+      expect((await request(admApp).get('/internal/status').set('Host', '127.0.0.1:18444').set('Authorization', 'Bearer bad')).status).toBe(401);
+      expect((await request(admApp).get('/internal/status').set('Host', '127.0.0.1:18444').set('Authorization', auth)).status).toBe(200);
+    }
+  });
+
+  test('dataDir 内の runtime.token と config.json.v1.bak は常に読取拒否される', () => {
+    const root = String.raw`C:\gpb-invariants-m2`;
+    const env = {
+      home: join(root, 'home'),
+      appData: join(root, 'ad'),
+      localAppData: join(root, 'lad'),
+      dataDir: join(root, 'data'),
+    };
+    const rules = defaultDenyRules(env, []);
+    expect(isReadDenied(join(env.dataDir, 'runtime.token'), rules)).toBe(true);
+    expect(isReadDenied(join(env.dataDir, 'config.json.v1.bak'), rules)).toBe(true);
   });
 });

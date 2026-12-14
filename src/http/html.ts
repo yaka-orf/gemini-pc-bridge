@@ -3,10 +3,14 @@ export function escapeHtml(s: string): string {
 }
 
 /** Minimal page shell. `body` must already be escaped. */
-export function page(title: string, body: string): string {
+export function page(title: string, body: string, opts?: { lang?: 'en' | 'ja'; includeIcons?: boolean }): string {
+  const lang = opts?.lang ?? 'ja';
+  const icons =
+    opts?.includeIcons === false
+      ? ''
+      : '\n<link rel="icon" href="/icon.svg" type="image/svg+xml"><link rel="icon" href="/favicon.ico" sizes="any">';
   return `<!DOCTYPE html>
-<html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<link rel="icon" href="/icon.svg" type="image/svg+xml"><link rel="icon" href="/favicon.ico" sizes="any">
+<html lang="${lang}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">${icons}
 <title>${escapeHtml(title)}</title>
 <style>
 body{font-family:system-ui,"Segoe UI","Yu Gothic UI",sans-serif;max-width:72rem;margin:2rem auto;padding:0 1rem;line-height:1.6;color:#1b1b1b;background:#fafafa}

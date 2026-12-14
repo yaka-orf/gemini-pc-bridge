@@ -4,7 +4,7 @@ import { DEFAULT_AUDIT_RETENTION_DAYS } from './config.js';
 
 export interface AuditEntry {
   ts: string;
-  listener: 'public' | 'tailnet' | 'cli';
+  listener: 'public' | 'tailnet' | 'admin' | 'internal' | 'cli';
   event: string;
   callId?: string;
   tokenId?: string;

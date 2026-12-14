@@ -5,14 +5,14 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { expect, test } from 'vitest';
 import { runCli } from '../src/cli.js';
-import { saveConfig } from '../src/config.js';
+import { saveConfig, saveConfigV2 } from '../src/config.js';
 import { pkceS256 } from '../src/crypto.js';
 import { startBridge } from '../src/main.js';
 import { EMPTY_TOKEN_DB, TokenService, type TokenDb } from '../src/oauth/tokens.js';
 import { JsonStore } from '../src/store.js';
 import { getProcessStartTime } from '../src/tools/jobs.js';
 import { killTree } from '../src/tools/powershell.js';
-import { makeConfig, TEST_CLIENT_ID, TEST_SECRET, tempDir } from './helpers.js';
+import { makeConfig, makeConfigV2, TEST_CLIENT_ID, TEST_SECRET, tempDir } from './helpers.js';
 
 async function freePort(): Promise<number> {
   const s = createServer();
@@ -252,4 +252,63 @@ test('startBridge は起動時および定期クリーンアップで古いジ�
   } finally {
     await b.close();
   }
+});
+
+test('runtime.token は両リスナー起動後に生成され close() で削除される。EADDRINUSE 時は既存トークンを破壊しない', async () => {
+  const dir = join(tempDir('gpb-rt-token-'), 'data');
+  saveConfig(makeConfig(dir, { publicListen: { host: '127.0.0.1', port: 0 }, tailnetListen: { host: '127.0.0.1', port: 0 } }));
+  const tokenPath = join(dir, 'runtime.token');
+
+  const b = await startBridge(dir, { cleanupIntervalMs: 0 });
+  try {
+    expect(b.adminAddress).toEqual(b.tailnetAddress);
+    expect(existsSync(tokenPath)).toBe(true);
+    const liveToken = readFileSync(tokenPath, 'utf8').trim();
+    expect(liveToken).toMatch(/^[0-9a-f]{64}$/);
+
+    // EADDRINUSE となる重複起動を試みても既存 runtime.token は上書きも削除もされない
+    saveConfig(
+      makeConfig(dir, {
+        publicListen: { host: '127.0.0.1', port: b.publicAddress.port },
+        tailnetListen: { host: '127.0.0.1', port: b.adminAddress.port },
+      }),
+    );
+    await expect(startBridge(dir, { cleanupIntervalMs: 0 })).rejects.toThrow(/already in use/);
+    expect(existsSync(tokenPath)).toBe(true);
+    expect(readFileSync(tokenPath, 'utf8').trim()).toBe(liveToken);
+  } finally {
+    await b.close();
+  }
+  expect(existsSync(tokenPath)).toBe(false);
+});
+
+test('public-https 構成で port: 0 起動でき、authorization_endpoint が publicBaseUrl/authorize を返す', async () => {
+  const dir = join(tempDir('gpb-public-https-'), 'data');
+  const wsDir = join(tempDir('gpb-public-https-ws-'), 'ws');
+  mkdirSync(wsDir, { recursive: true });
+  saveConfigV2(
+    makeConfigV2(dir, {
+      exposure: {
+        mode: 'public-https',
+        publicBaseUrl: 'https://bridge.example.com',
+        publicPort: 0,
+        adminPort: 0,
+      },
+      workspaces: [{ name: 'ws', path: wsDir }],
+    }),
+  );
+  const b = await startBridge(dir, { cleanupIntervalMs: 0 });
+  try {
+    expect(b.publicAddress.address).toBe('127.0.0.1');
+    expect(b.adminAddress.address).toBe('127.0.0.1');
+    expect(b.tailnetAddress).toEqual(b.adminAddress);
+    const meta = await fetch(`http://127.0.0.1:${b.publicAddress.port}/.well-known/oauth-authorization-server`);
+    expect(meta.status).toBe(200);
+    const json = (await meta.json()) as { authorization_endpoint: string };
+    expect(json.authorization_endpoint).toBe('https://bridge.example.com/authorize');
+    expect(existsSync(join(dir, 'runtime.token'))).toBe(true);
+  } finally {
+    await b.close();
+  }
+  expect(existsSync(join(dir, 'runtime.token'))).toBe(false);
 });

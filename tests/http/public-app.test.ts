@@ -4,7 +4,7 @@ import request from 'supertest';
 import { beforeEach, describe, expect, test } from 'vitest';
 import { createPublicApp } from '../../src/http/public-app.js';
 import { TEST_CLIENT_ID, TEST_SECRET } from '../helpers.js';
-import { issueCode, makeDeps, REDIRECT, VERIFIER } from './fixtures.js';
+import { CHALLENGE, issueCode, makeDeps, REDIRECT, VERIFIER } from './fixtures.js';
 
 let deps: ReturnType<typeof makeDeps>;
 let app: ReturnType<typeof createPublicApp>;
@@ -181,6 +181,164 @@ describe('アイコン', () => {
   test('公開側にアイコンは置かない（404）', async () => {
     for (const p of ['/favicon.ico', '/icon.png', '/apple-touch-icon.png', '/icon.svg']) {
       expect((await request(app).get(p)).status, p).toBe(404);
+    }
+  });
+});
+
+describe('public-https モードの /authorize', () => {
+  const HOST = 'bridge.example.com';
+  const authQuery = new URLSearchParams({
+    response_type: 'code',
+    client_id: TEST_CLIENT_ID,
+    redirect_uri: REDIRECT,
+    code_challenge: CHALLENGE,
+    code_challenge_method: 'S256',
+    state: 'st-1',
+  }).toString();
+
+  function setupPublicHttps() {
+    const d = makeDeps({
+      v2: {
+        exposure: {
+          mode: 'public-https',
+          publicBaseUrl: `https://${HOST}`,
+          publicPort: 18443,
+          adminPort: 18444,
+        },
+      },
+    });
+    const a = createPublicApp(d);
+    return { d, a };
+  }
+
+  function extractHidden(html: string, name: string): string {
+    const m = new RegExp(`name="${name}" value="([^"]+)"`).exec(html);
+    expect(m, `hidden ${name}`).not.toBeNull();
+    return m![1]!;
+  }
+
+  test('メタデータの authorization_endpoint が publicBaseUrl/authorize を指し、未ペアリング・不正 Host は 403', async () => {
+    const { a } = setupPublicHttps();
+    const meta = await request(a).get('/.well-known/oauth-authorization-server');
+    expect(meta.status).toBe(200);
+    expect(meta.body.authorization_endpoint).toBe(`https://${HOST}/authorize`);
+
+    const badHost = await request(a).get(`/authorize?${authQuery}`).set('Host', 'evil.example.com');
+    expect(badHost.status).toBe(403);
+
+    const closed = await request(a).get(`/authorize?${authQuery}`).set('Host', HOST);
+    expect(closed.status).toBe(403);
+    expect(closed.headers['cache-control']).toBe('no-store');
+    expect(closed.headers['x-frame-options']).toBe('DENY');
+    expect(closed.headers['content-security-policy']).toContain("form-action 'self' https:");
+    expect(closed.headers['content-security-policy']).toContain("frame-ancestors 'none'");
+    expect(closed.text).not.toContain('/icon.svg');
+    expect(closed.text).not.toContain('/favicon.ico');
+  });
+
+  test('POST /authorize の 6 段階検証順（Host→pairing→pending→CSRF→誤入力 2 回保持＆3 回破棄→承認）', async () => {
+    const { d, a } = setupPublicHttps();
+    const opened = d.pairing.open(10);
+
+    const view = await request(a).get(`/authorize?${authQuery}`).set('Host', `${HOST}:443`);
+    expect(view.status).toBe(200);
+    expect(view.headers['cache-control']).toBe('no-store');
+    expect(view.headers['x-frame-options']).toBe('DENY');
+    expect(view.headers['content-security-policy']).toContain("form-action 'self' https:");
+    expect(view.headers['content-security-policy']).toContain("frame-ancestors 'none'");
+    expect(view.text).not.toContain('/icon.svg');
+
+    const requestId = extractHidden(view.text, 'request_id');
+    const csrf = extractHidden(view.text, 'csrf');
+
+    // 1. 不正 Host -> 403
+    expect(
+      (await request(a).post('/authorize').set('Host', 'evil.example.com').type('form').send({ request_id: requestId, csrf, pairing_code: opened.code, decision: 'approve' })).status,
+    ).toBe(403);
+
+    // 3. 不在 pending -> 400
+    expect(
+      (await request(a).post('/authorize').set('Host', HOST).type('form').send({ request_id: 'unknown', csrf, pairing_code: opened.code, decision: 'approve' })).status,
+    ).toBe(400);
+
+    // 4. CSRF 不一致 -> 403
+    expect(
+      (await request(a).post('/authorize').set('Host', HOST).type('form').send({ request_id: requestId, csrf: 'wrong', pairing_code: opened.code, decision: 'approve' })).status,
+    ).toBe(403);
+
+    // 5. 1〜2 回目誤入力は pending 保持のまま 403 + 再入力フォーム
+    const wrong1 = await request(a)
+      .post('/authorize')
+      .set('Host', HOST)
+      .type('form')
+      .send({ request_id: requestId, csrf, pairing_code: 'AAAA-AAAA-AAAA-AAAA-AAAA-AAAA', decision: 'approve' });
+    expect(wrong1.status).toBe(403);
+    expect(wrong1.text).toContain(`name="request_id" value="${requestId}"`);
+
+    const wrong2 = await request(a)
+      .post('/authorize')
+      .set('Host', HOST)
+      .type('form')
+      .send({ request_id: requestId, csrf, pairing_code: 'BBBB-BBBB-BBBB-BBBB-BBBB-BBBB', decision: 'approve' });
+    expect(wrong2.status).toBe(403);
+    expect(wrong2.text).toContain(`name="request_id" value="${requestId}"`);
+
+    // 3 回目誤入力で即時破棄 + pairing_invalidated 監査ログ
+    const wrong3 = await request(a)
+      .post('/authorize')
+      .set('Host', HOST)
+      .type('form')
+      .send({ request_id: requestId, csrf, pairing_code: 'CCCC-CCCC-CCCC-CCCC-CCCC-CCCC', decision: 'approve' });
+    expect(wrong3.status).toBe(403);
+    expect(d.pairing.isActive()).toBe(false);
+    const auditText = readdirSync(join(d.dir, 'audit'))
+      .map((f) => readFileSync(join(d.dir, 'audit', f), 'utf8'))
+      .join('');
+    expect(auditText).toContain('"event":"pairing_invalidated"');
+
+    // 4 回目は正しいコードでも 403
+    const afterInvalidated = await request(a)
+      .post('/authorize')
+      .set('Host', HOST)
+      .type('form')
+      .send({ request_id: requestId, csrf, pairing_code: opened.code, decision: 'approve' });
+    expect(afterInvalidated.status).toBe(403);
+
+    // 新たにペアリングを開放して approve -> 302 with code & iss
+    const opened2 = d.pairing.open(10);
+    const view2 = await request(a).get(`/authorize?${authQuery}`).set('Host', HOST);
+    const id2 = extractHidden(view2.text, 'request_id');
+    const csrf2 = extractHidden(view2.text, 'csrf');
+    const approved = await request(a)
+      .post('/authorize')
+      .set('Host', HOST)
+      .type('form')
+      .send({ request_id: id2, csrf: csrf2, pairing_code: opened2.code, decision: 'approve' });
+    expect(approved.status).toBe(302);
+    const loc = new URL(approved.headers.location!);
+    expect(loc.searchParams.get('code')).toBeTruthy();
+    expect(loc.searchParams.get('state')).toBe('st-1');
+    expect(loc.searchParams.get('iss')).toBe(`https://${HOST}`);
+    expect(d.pairing.isActive()).toBe(false);
+  });
+
+  test('deny および未知の decision は認可コードを発行せず error=access_denied で 302 リダイレクトする', async () => {
+    for (const decision of ['deny', 'unknown_value']) {
+      const { d, a } = setupPublicHttps();
+      const opened = d.pairing.open(10);
+      const view = await request(a).get(`/authorize?${authQuery}`).set('Host', HOST);
+      const id = extractHidden(view.text, 'request_id');
+      const csrf = extractHidden(view.text, 'csrf');
+      const res = await request(a)
+        .post('/authorize')
+        .set('Host', HOST)
+        .type('form')
+        .send({ request_id: id, csrf, pairing_code: opened.code, decision });
+      expect(res.status, decision).toBe(302);
+      const loc = new URL(res.headers.location!);
+      expect(loc.searchParams.get('error'), decision).toBe('access_denied');
+      expect(loc.searchParams.get('code'), decision).toBeNull();
+      expect(loc.searchParams.get('iss'), decision).toBe(`https://${HOST}`);
     }
   });
 });

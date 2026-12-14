@@ -1,6 +1,7 @@
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { AuditLog } from './audit.js';
+import { PairingManager } from './auth/pairing.js';
 import {
   CachedConfigV2Loader,
   toLegacyBridgeConfig,
@@ -30,6 +31,7 @@ export interface Runtime {
   tokens: TokenService;
   audit: AuditLog;
   state: BridgeState;
+  pairing: PairingManager;
   ctx: ToolContext;
 }
 
@@ -43,6 +45,7 @@ export function openRuntime(dataDir: string): Runtime {
   const tokens = new TokenService(new JsonStore<TokenDb>(join(dataDir, 'tokens.json'), EMPTY_TOKEN_DB), cfgV2);
   const audit = new AuditLog(join(dataDir, 'audit'));
   const state = new BridgeState(new JsonStore(join(dataDir, 'state.json'), INITIAL_STATE));
+  const pairing = new PairingManager();
   const home = homedir();
   const denyEnv = {
     home,
@@ -69,5 +72,5 @@ export function openRuntime(dataDir: string): Runtime {
   const getWorkspaces = () => configLoader.read().workspaces;
   ctx.skills = new SkillCatalog(() => resolveSkillRoots(configLoader.read(), home), accessPolicy);
   ctx.getWorkspaces = getWorkspaces;
-  return { cfg, getConfig, accessPolicy, clientSecretHash, tokens, audit, state, ctx };
+  return { cfg, getConfig, accessPolicy, clientSecretHash, tokens, audit, state, pairing, ctx };
 }
