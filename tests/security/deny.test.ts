@@ -191,4 +191,21 @@ describe('v1.5 拡充ルール（DATA_DIR / ブラウザ / クラウド / ファ
     expect(isWriteDenied('C:\\TestBridgeData\\audit\\2026-12-14.jsonl', withPatterns, env.dataDir)).toBe(true);
     expect(isWriteDenied('D:\\proj\\src\\index.ts', withPatterns, env.dataDir)).toBe(false);
   });
+
+  test('拒否ルールや保護ディレクトリ自体がジャンクション（または別名パス）で指定されても実体パス経由を拒否する', () => {
+    const base = tempDir('gpb-deny-alias-');
+    const realSecret = join(base, 'real-secret');
+    const aliasSecret = join(base, 'alias-secret');
+    mkdirSync(realSecret, { recursive: true });
+    symlinkSync(realSecret, aliasSecret, 'junction');
+    const targetInsideReal = join(realSecret, 'token.txt');
+    writeFileSync(targetInsideReal, 'secret');
+
+    const rules = defaultDenyRules(
+      { home: join(base, 'h'), appData: join(base, 'a'), localAppData: join(base, 'l'), dataDir: join(base, 'd') },
+      [aliasSecret],
+    );
+    expect(isReadDenied(targetInsideReal, rules)).toBe(true);
+    expect(isPathUnderDirs(targetInsideReal, [aliasSecret])).toBe(true);
+  });
 });

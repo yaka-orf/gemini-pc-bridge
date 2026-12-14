@@ -137,7 +137,7 @@ describe('cli doctor', () => {
         return { status: 200, ok: true };
       },
     });
-    expect(code).toBe(0);
     expect(lines.join('\n')).toContain('[PASS] acl:');
+    expect(code).toBe(0);
   });
 });

@@ -58,15 +58,12 @@ async function defaultCheckAcl(dir: string): Promise<{ ok: boolean; detail: stri
     return { ok: true, detail: 'non-Windows platform (skipped Windows ACL check)' };
   }
   const script =
-    "$ErrorActionPreference='Stop';" +
-    '$acl = Get-Acl -LiteralPath $env:GPB_ACL_TARGET;' +
-    '$sids = foreach ($r in $acl.Access) {' +
-    "  if ($r.AccessControlType -eq 'Allow') {" +
-    '    try { $r.IdentityReference.Translate([System.Security.Principal.SecurityIdentifier]).Value }' +
-    '    catch { $r.IdentityReference.Value }' +
-    '  }' +
-    '};' +
-    '$sids -join "`n"';
+    "$ErrorActionPreference = 'Stop'; " +
+    '$acl = Get-Acl -LiteralPath $env:GPB_ACL_TARGET; ' +
+    "$sids = @($acl.Access | Where-Object { $_.AccessControlType -eq 'Allow' } | ForEach-Object { " +
+    'try { $_.IdentityReference.Translate([System.Security.Principal.SecurityIdentifier]).Value } ' +
+    'catch { $_.IdentityReference.Value } }); ' +
+    '[string]::Join([char]10, $sids)';
   try {
     const { stdout } = await execFileAsync(
       'powershell.exe',

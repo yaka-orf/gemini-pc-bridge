@@ -1,4 +1,4 @@
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, test } from 'vitest';
 import { clampTimeoutSec, cleanClixml, DEFAULT_TIMEOUT_SEC, runPowerShell } from '../../src/tools/powershell.js';
@@ -36,13 +36,13 @@ test('入力待ちのコマンドは、タイムアウトを待たずに失敗�
 test('作業フォルダーに日本語パスを指定できる', async () => {
   const jpDir = join(tempDir('gpb-ps-'), '作業フォルダ');
   mkdirSync(jpDir);
-  expect((await runPowerShell('(Get-Location).Path', { cwd: jpDir })).stdout.trim()).toBe(jpDir);
+  expect((await runPowerShell('(Get-Location).Path', { cwd: jpDir })).stdout.trim()).toBe(realpathSync.native(jpDir));
 });
 
 test('巨大な出力は末尾を残して切り詰める', async () => {
-  const r = await runPowerShell('1..200000 | % { "line $_" }', { maxOutputChars: 10000 });
+  const r = await runPowerShell('foreach ($i in 1..5000) { ("x" * 60) + " line $i" }', { maxOutputChars: 10000 });
   expect(r.stdout.length).toBeLessThan(10100);
-  expect(r.stdout.trim().endsWith('line 200000')).toBe(true);
+  expect(r.stdout.trim().endsWith('line 5000')).toBe(true);
 });
 
 test('Write-Error の日本語は文字化けせず、CLIXML にならない', async () => {

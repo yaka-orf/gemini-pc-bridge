@@ -91,8 +91,10 @@ export function defaultDenyRules(env: DenyEnv, extra: string[], extraPatterns: s
     ...extra,
   ];
   return [
-    ...paths.map((p): DenyRule => ({ kind: 'path', path: normalize(p) })),
-    ...LOCAL_APPDATA_PREFIX_ENTRIES.map((e): DenyRule => ({ kind: 'path-prefix', prefix: normalize(join(env.localAppData, e)) })),
+    ...paths.flatMap((p) => expandPathVariants(p).map((path): DenyRule => ({ kind: 'path', path }))),
+    ...LOCAL_APPDATA_PREFIX_ENTRIES.flatMap((e) =>
+      expandPathVariants(join(env.localAppData, e)).map((prefix): DenyRule => ({ kind: 'path-prefix', prefix })),
+    ),
     ...NAME_PATTERNS.map((pattern): DenyRule => ({ kind: 'name', pattern })),
     ...extraPatterns.map((pattern): DenyRule => ({ kind: 'glob', pattern })),
   ];
@@ -187,7 +189,7 @@ export function isPathUnderDirs(target: string, dirs: string[]): boolean {
   const candidates = new Set([normalize(local)]);
   const real = realPathOf(local);
   if (real) candidates.add(normalize(real));
-  const normalizedDirs = dirs.map((d) => normalize(d));
+  const normalizedDirs = dirs.flatMap((d) => expandPathVariants(d));
   for (const cand of candidates) {
     for (const dir of normalizedDirs) {
       if (cand === dir || cand.startsWith(dir.endsWith(sep) ? dir : dir + sep)) return true;
@@ -211,6 +213,14 @@ export function toLocalDrivePath(target: string): string | null {
 
 function normalize(p: string): string {
   return resolve(p).toLowerCase();
+}
+
+/** Includes both logical path and native realpath so Windows 8.3 short paths (e.g. RUNNER~1) and symlinked roots always match. */
+function expandPathVariants(p: string): string[] {
+  const out = new Set([normalize(p)]);
+  const real = realPathOf(p);
+  if (real) out.add(normalize(real));
+  return [...out];
 }
 
 /** Resolves links via the nearest existing ancestor, so not-yet-existing children are covered too. */
