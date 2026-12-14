@@ -1,6 +1,12 @@
 # Gemini PC Bridge
 
-[日本語 README](README.ja.md) | [Security Policy](SECURITY.md)
+[![CI](https://github.com/yaka-orf/gemini-pc-bridge/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/yaka-orf/gemini-pc-bridge/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/yaka-orf/gemini-pc-bridge)](https://github.com/yaka-orf/gemini-pc-bridge/releases/latest)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+![Node.js >= 26](https://img.shields.io/badge/node-%3E%3D26-339933)
+![Platform: Windows 10 | 11](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-0078D4)
+
+[日本語 README](README.ja.md) | [Security Policy](SECURITY.md) | [For AI agents (AGENTS.md)](AGENTS.md)
 
 A local Model Context Protocol (MCP) bridge that lets Gemini (Web & Mobile) safely inspect and operate your personal Windows PC over HTTPS with OAuth 2.1 + PKCE.
 
@@ -52,6 +58,9 @@ Owner Device ──tailnet▶ Tailscale Serve (:9443) ────────�
 
 Setup has four steps: **install and initialize → expose the public port (pick one mode) → start the bridge → connect in Gemini Web**.
 
+> [!TIP]
+> Asking an AI coding agent to install this for you? Point it to [AGENTS.md](AGENTS.md). It lists which steps the agent may run and which ones you must do yourself, such as `init` (which shows the client secret) and the Gemini Web registration.
+
 ### Step 1: Install and Initialize
 
 ```powershell
@@ -96,6 +105,64 @@ Point your HTTPS tunnel or reverse proxy for your public URL (e.g. `https://brid
 
 > [!CAUTION]
 > Never expose the admin port (default `18444`) to the internet. `doctor` in Step 3 checks this.
+
+Whatever you use, make sure that:
+
+- the original `Host` header is forwarded unchanged: the consent page rejects any other host. Cloudflare Tunnel and Caddy do this by default; nginx needs `proxy_set_header Host $http_host;`.
+- the hostname is stable. Cloudflare quick tunnels (`*.trycloudflare.com`) get a new URL on every start, which breaks the registered connection.
+- no interactive login (such as Cloudflare Access) sits in front of the hostname, because Gemini's servers must reach `/mcp` and `/token` directly.
+
+<details>
+<summary>Example: Cloudflare Tunnel (named tunnel)</summary>
+
+```powershell
+winget install --id Cloudflare.cloudflared
+cloudflared tunnel login
+cloudflared tunnel create gemini-pc-bridge
+cloudflared tunnel route dns gemini-pc-bridge bridge.example.com
+```
+
+`tunnel create` prints the tunnel ID and writes its credentials file. Then create `%USERPROFILE%\.cloudflared\config.yml`:
+
+```yaml
+tunnel: <tunnel-id>
+credentials-file: C:\Users\<you>\.cloudflared\<tunnel-id>.json
+ingress:
+  - hostname: bridge.example.com
+    service: http://127.0.0.1:18443
+  - service: http_status:404
+```
+
+Start it with `cloudflared tunnel run gemini-pc-bridge`. To keep it running in the background, see Cloudflare's documentation on running `cloudflared` as a Windows service.
+
+</details>
+
+<details>
+<summary>Example: Caddy</summary>
+
+```text
+bridge.example.com {
+	reverse_proxy 127.0.0.1:18443
+}
+```
+
+Caddy obtains the certificate automatically. This requires the domain's DNS record to point to this network and inbound ports 80 and 443 to reach this PC (for example, through router port forwarding).
+
+</details>
+
+<details>
+<summary>Example: nginx</summary>
+
+Inside a `server` block that terminates TLS for `bridge.example.com`:
+
+```nginx
+location / {
+    proxy_pass http://127.0.0.1:18443;
+    proxy_set_header Host $http_host;
+}
+```
+
+</details>
 
 #### Option B: `tailscale`
 
@@ -251,6 +318,105 @@ Inspect my-app-task with inspect_workspace, follow AGENTS.md, fix issue XXX, and
 | `setup --rotate-secret` | Issue a new client secret (revokes all connections) |
 | `workspace list` / `workspace add <name> <path> [--description <text>]` / `workspace remove <name>` | Manage registered workspaces |
 | `migrate` | Back up v1 `config.json` to `config.json.v1.bak` and convert to v2 |
+
+## Configuration
+
+Settings are stored in `config.json` in the data directory (`%LOCALAPPDATA%\gemini-pc-bridge` by default, or `GEMINI_PC_BRIDGE_HOME`). `init` creates the file. For settings the wizard does not cover, edit it in a text editor, [restart the bridge](#restart), and run `node dist\cli.js doctor`; its `config` check validates the file. Changes made with `workspace add` / `workspace remove` take effect without a restart.
+
+| Key | Description |
+|---|---|
+| `security.accessMode` | `workspace-only` (file tools limited to registered workspaces) or `full-pc` |
+| `security.toolProfile` | `read-only` (14 read-only tools), `files-only` (+ 4 file write/edit tools), or `full` (+ `run_powershell`, `start_job`, `stop_job`) |
+| `security.allowShellInWorkspaceOnly` | Must be `true` to combine `workspace-only` with `full` (shell commands can still reach outside workspaces) |
+| `security.disabledTools` | Tool names to hide, e.g. `["get_system_info", "list_processes", "list_ports"]`. `init` adds `list_skills` in `workspace-only` mode |
+| `security.extraDeniedPaths` | Extra absolute paths to block for reads and writes |
+| `security.extraDeniedPatterns` | Extra file-name patterns to block (`*` and `?`, case-insensitive, no path separators, up to 100), e.g. `["*.pem", "secrets.*"]` |
+| `features.skillDirs` | Extra folders for `list_skills` (must be inside a workspace in `workspace-only` mode) |
+| `auditRetentionDays` | Days to keep audit logs |
+| `locale` | `en` or `ja` for CLI output and web pages |
+| `exposure.*` | Mode, public/admin URLs, and local ports. If you change these, also update your tunnel or Funnel and reconnect Gemini |
+
+Do not edit `clientId`, `clientSecretHash`, `schemaVersion`, or `dataDir`. Use `setup --rotate-secret` for a new secret. After changing `toolProfile` or `disabledTools`, resync the tool list in Gemini and start a new chat.
+
+## Operations
+
+### Restart
+
+With autostart (Step 3):
+
+```powershell
+Stop-ScheduledTask GeminiPcBridge
+Start-Sleep -Seconds 5
+Start-ScheduledTask GeminiPcBridge
+node dist\cli.js status
+```
+
+With a foreground `serve`, press `Ctrl+C` in its terminal and run `node dist\cli.js serve` again. Restarting cuts off tool calls and jobs that are running.
+
+### Update
+
+The autostart task also retries every minute, so disable it while updating:
+
+```powershell
+Disable-ScheduledTask GeminiPcBridge
+Stop-ScheduledTask GeminiPcBridge
+git pull
+npm ci
+npm run build
+Enable-ScheduledTask GeminiPcBridge
+Start-ScheduledTask GeminiPcBridge
+node dist\cli.js doctor
+```
+
+Check the [release notes](https://github.com/yaka-orf/gemini-pc-bridge/releases). If tool definitions changed, resync the tool list in Gemini and start a new chat.
+
+### Uninstall
+
+1. Revoke all connections and remove autostart (and, in `tailscale` mode, the Funnel/Serve settings):
+
+   ```powershell
+   node dist\cli.js revoke-all
+   powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install-task.ps1 -Uninstall
+   powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\expose.ps1 -Off   # tailscale mode only
+   ```
+
+2. In `public-https` mode, remove the tunnel or proxy route you created for the bridge.
+3. In Gemini Web, remove the custom app under **Customize → Connected apps**.
+4. Delete the data directory. This **permanently** deletes the configuration, tokens, and audit logs. Then remove the environment variable if you set it, and delete the cloned folder.
+
+   ```powershell
+   Remove-Item -Recurse -Force "$env:LOCALAPPDATA\gemini-pc-bridge"                 # or your GEMINI_PC_BRIDGE_HOME
+   [Environment]::SetEnvironmentVariable('GEMINI_PC_BRIDGE_HOME', $null, 'User')   # only if you set it
+   ```
+
+## Troubleshooting
+
+Run `node dist\cli.js status` and `node dist\cli.js doctor` first. If the bridge does not start, look for a `failed to start:` line in `bridge.log` in the data directory.
+
+| Symptom | Cause and fix |
+|---|---|
+| `running scripts is disabled on this system` | Run the script with `powershell -NoProfile -ExecutionPolicy Bypass -File <script>`. |
+| `Not configured yet. Run init or setup first (<dir>)`, or `install-task.ps1` reports `Configuration not found` | The command reads a different data directory from the one you initialized. Set `GEMINI_PC_BRIDGE_HOME` to the directory that holds `config.json` ([Step 1](#step-1-install-and-initialize)), or run `init`. |
+| `status` shows a port as `(stopped)` | The bridge is not running. Check `bridge.log`. To see which process holds a port, run `Get-NetTCPConnection -LocalPort 18443 -State Listen`. |
+| `pair`: `Bridge is not running.` | Start the bridge first ([Step 3](#step-3-start-the-bridge)). |
+| `pair`: `Pairing is not used in tailscale mode` | Expected: in `tailscale` mode, approve the consent page from your tailnet instead. |
+| `doctor` `config` FAIL | `config.json` failed validation; the detail names the field. Fix it and restart. |
+| `doctor` `acl` FAIL (`broad Allow ACE detected`) | The data directory is readable by Everyone or Users. Restrict it with the command below. |
+| `doctor` `metadata` FAIL | The public URL does not reach the bridge. Check that the tunnel or Funnel is running and forwards to the public port, and that `exposure.publicBaseUrl` is that URL. |
+| `doctor` `exposure` FAIL | The admin UI is reachable from the internet. Forward only the public port (`18443`). In `tailscale` mode, run `expose.ps1 -Off` and then `expose.ps1` again. |
+| Consent page: `Pairing Window Closed` | No pairing window is open. Run `node dist\cli.js pair 10` and start the connection again from Gemini. |
+| Consent page: `Pairing Invalidated` | The code was entered wrong too many times. Run `pair` again for a new code. |
+| Consent page: `Request from an unauthorized host.` | Your proxy changes the `Host` header. Forward the original host ([Step 2](#option-a-public-https-cloudflare-tunnel--caddy--nginx)). |
+| Consent page: `Invalid client ID or redirect URI.` | The Client ID entered in Gemini does not match. Re-enter it; if you no longer have the credentials, run `setup --rotate-secret`, which prints them again with a new secret. |
+| Consent page: `only available over your tailnet` | In `tailscale` mode, open it on a device in your tailnet, signed in as the allowed Tailscale login. |
+| Tool calls fail with `The bridge is paused by the PC owner` | Run `node dist\cli.js resume`, or resume from `/admin`. |
+
+To restrict the data directory ACL to your account and `SYSTEM` (what `init` does):
+
+```powershell
+$dir = if ($env:GEMINI_PC_BRIDGE_HOME) { $env:GEMINI_PC_BRIDGE_HOME } else { "$env:LOCALAPPDATA\gemini-pc-bridge" }
+icacls $dir /inheritance:r /remove '*S-1-1-0' /remove '*S-1-5-32-545' /grant:r "${env:USERNAME}:(OI)(CI)F" '*S-1-5-18:(OI)(CI)F'
+```
 
 ## Known Gemini Web Constraints (Observed)
 

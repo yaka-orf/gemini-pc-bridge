@@ -1,6 +1,12 @@
 # Gemini PC Bridge
 
-[English README](README.md) | [Security Policy](SECURITY.md)
+[![CI](https://github.com/yaka-orf/gemini-pc-bridge/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/yaka-orf/gemini-pc-bridge/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/yaka-orf/gemini-pc-bridge)](https://github.com/yaka-orf/gemini-pc-bridge/releases/latest)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+![Node.js >= 26](https://img.shields.io/badge/node-%3E%3D26-339933)
+![Platform: Windows 10 | 11](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-0078D4)
+
+[English README](README.md) | [Security Policy](SECURITY.md) | [AI エージェント向け手順（AGENTS.md）](AGENTS.md)
 
 Windows PC を Gemini（Web 版・スマホ版）のチャットやタスクから安全に操作するためのローカル MCP（Model Context Protocol）ブリッジです。
 
@@ -52,6 +58,9 @@ Gemini Web ──HTTPS──▶ Tailscale Funnel (:8443) ───────�
 
 導入は **インストールと初期設定 → 公開ポートの公開（方式を 1 つ選択）→ ブリッジの起動 → Gemini Web での登録** の 4 段階です。
 
+> [!TIP]
+> AI コーディングエージェントに導入を任せる場合は、[AGENTS.md](AGENTS.md) を読ませてください。エージェントが実行してよい手順と、持ち主が自分で行う手順（クライアント シークレットが表示される `init` や Gemini Web での登録など）を分けて記載しています。
+
 ### 手順 1: インストールと初期設定
 
 ```powershell
@@ -96,6 +105,64 @@ HTTPS トンネルまたはリバースプロキシで、公開 URL（例: `http
 
 > [!CAUTION]
 > 管理ポート（既定 `18444`）は絶対にインターネットへ公開しないでください。手順 3 の `doctor` でこの点を確認します。
+
+どの方法を使う場合も、次の点を満たしてください。
+
+- 元の `Host` ヘッダーをそのまま転送すること。同意画面はそれ以外のホスト名を拒否します。Cloudflare Tunnel と Caddy は既定でそのまま転送しますが、nginx では `proxy_set_header Host $http_host;` が必要です。
+- ホスト名が固定であること。Cloudflare のクイックトンネル（`*.trycloudflare.com`）は起動のたびに URL が変わるため、登録した接続が使えなくなります。
+- ホスト名の手前に対話式のログイン（Cloudflare Access など）を置かないこと。Gemini のサーバーが `/mcp` と `/token` へ直接到達する必要があります。
+
+<details>
+<summary>例: Cloudflare Tunnel（名前付きトンネル）</summary>
+
+```powershell
+winget install --id Cloudflare.cloudflared
+cloudflared tunnel login
+cloudflared tunnel create gemini-pc-bridge
+cloudflared tunnel route dns gemini-pc-bridge bridge.example.com
+```
+
+`tunnel create` がトンネル ID を表示し、資格情報ファイルを作成します。続けて `%USERPROFILE%\.cloudflared\config.yml` を作成します。
+
+```yaml
+tunnel: <tunnel-id>
+credentials-file: C:\Users\<you>\.cloudflared\<tunnel-id>.json
+ingress:
+  - hostname: bridge.example.com
+    service: http://127.0.0.1:18443
+  - service: http_status:404
+```
+
+`cloudflared tunnel run gemini-pc-bridge` で起動します。バックグラウンドで常時動かす場合は、`cloudflared` を Windows サービスとして動かす方法を Cloudflare のドキュメントで確認してください。
+
+</details>
+
+<details>
+<summary>例: Caddy</summary>
+
+```text
+bridge.example.com {
+	reverse_proxy 127.0.0.1:18443
+}
+```
+
+Caddy は証明書を自動で取得します。そのためには、ドメインの DNS がこのネットワークを指し、インターネットからの 80 番・443 番ポートがこの PC に届く（ルーターのポート転送など）必要があります。
+
+</details>
+
+<details>
+<summary>例: nginx</summary>
+
+`bridge.example.com` の TLS を終端する `server` ブロック内に記述します。
+
+```nginx
+location / {
+    proxy_pass http://127.0.0.1:18443;
+    proxy_set_header Host $http_host;
+}
+```
+
+</details>
 
 #### 方式 B: `tailscale`
 
@@ -249,6 +316,105 @@ my-app-task ワークスペースを inspect_workspace で確認し、AGENTS.md 
 | `setup --rotate-secret` | クライアント シークレットを再発行（既存の接続はすべて失効） |
 | `workspace list` / `workspace add <name> <path> [--description <text>]` / `workspace remove <name>` | ワークスペースの管理 |
 | `migrate` | v1 `config.json` を `config.json.v1.bak` へバックアップして v2 へ変換 |
+
+## 設定の変更
+
+設定はデータディレクトリ（既定は `%LOCALAPPDATA%\gemini-pc-bridge`、または `GEMINI_PC_BRIDGE_HOME`）の `config.json` に保存されます。`init` がこのファイルを作成します。ウィザードにない設定はテキストエディターで編集し、[ブリッジを再起動](#再起動)してから `node dist\cli.js doctor` を実行してください（`config` の確認でファイルを検証します）。`workspace add` / `workspace remove` による変更は再起動なしで反映されます。
+
+| キー | 説明 |
+|---|---|
+| `security.accessMode` | `workspace-only`（ファイル系ツールを登録ワークスペース内に限定）または `full-pc` |
+| `security.toolProfile` | `read-only`（読み取り系 14 個）、`files-only`（＋ファイル書き込み・編集の 4 個）、`full`（＋ `run_powershell` / `start_job` / `stop_job`） |
+| `security.allowShellInWorkspaceOnly` | `workspace-only` と `full` を組み合わせるときに `true` が必要（シェルコマンドはワークスペース外にも届きます） |
+| `security.disabledTools` | 隠すツール名（例: `["get_system_info", "list_processes", "list_ports"]`）。`workspace-only` では `init` が `list_skills` を追加します |
+| `security.extraDeniedPaths` | 読み書きを追加で拒否する絶対パス |
+| `security.extraDeniedPatterns` | 追加で拒否するファイル名パターン（`*` と `?`、大文字小文字を区別しない、パス区切りなし、最大 100 件）。例: `["*.pem", "secrets.*"]` |
+| `features.skillDirs` | `list_skills` の追加フォルダー（`workspace-only` ではワークスペース内に限る） |
+| `auditRetentionDays` | 監査ログの保存日数 |
+| `locale` | CLI 出力と画面の言語（`en` または `ja`） |
+| `exposure.*` | 公開方式・公開 URL / 管理 URL・ローカルポート。変更した場合はトンネルや Funnel の設定も合わせ、Gemini 側の接続をやり直してください |
+
+`clientId`・`clientSecretHash`・`schemaVersion`・`dataDir` は編集しないでください。シークレットの再発行は `setup --rotate-secret` を使います。`toolProfile` や `disabledTools` を変えたあとは、Gemini 側でツール一覧を再同期し、新しいチャットから使ってください。
+
+## 運用
+
+### 再起動
+
+自動起動（手順 3）を使っている場合:
+
+```powershell
+Stop-ScheduledTask GeminiPcBridge
+Start-Sleep -Seconds 5
+Start-ScheduledTask GeminiPcBridge
+node dist\cli.js status
+```
+
+フォアグラウンドの `serve` を使っている場合は、そのターミナルで `Ctrl+C` を押してから `node dist\cli.js serve` を再実行します。再起動すると、実行中のツール呼び出しやジョブは中断されます。
+
+### 更新
+
+自動起動のタスクは 1 分ごとにも起動を試みるため、更新中は無効にしておきます。
+
+```powershell
+Disable-ScheduledTask GeminiPcBridge
+Stop-ScheduledTask GeminiPcBridge
+git pull
+npm ci
+npm run build
+Enable-ScheduledTask GeminiPcBridge
+Start-ScheduledTask GeminiPcBridge
+node dist\cli.js doctor
+```
+
+[リリースノート](https://github.com/yaka-orf/gemini-pc-bridge/releases)を確認し、ツール定義が変わっている場合は Gemini 側でツール一覧を再同期して新しいチャットから使ってください。
+
+### アンインストール
+
+1. すべての接続を失効させ、自動起動（`tailscale` モードでは Funnel / Serve の設定も）を解除します。
+
+   ```powershell
+   node dist\cli.js revoke-all
+   powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install-task.ps1 -Uninstall
+   powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\expose.ps1 -Off   # tailscale モードのみ
+   ```
+
+2. `public-https` モードでは、ブリッジ用に作ったトンネルやプロキシの設定を削除します。
+3. Gemini Web の **「カスタマイズ → 連携サービス」** からカスタムアプリを削除します。
+4. データディレクトリを削除します。設定・トークン・監査ログは **完全に削除** され、元に戻せません。環境変数を設定していた場合はそれも削除し、最後にクローンしたフォルダーを削除します。
+
+   ```powershell
+   Remove-Item -Recurse -Force "$env:LOCALAPPDATA\gemini-pc-bridge"                 # GEMINI_PC_BRIDGE_HOME を使った場合はその場所
+   [Environment]::SetEnvironmentVariable('GEMINI_PC_BRIDGE_HOME', $null, 'User')   # 設定していた場合のみ
+   ```
+
+## トラブルシューティング
+
+まず `node dist\cli.js status` と `node dist\cli.js doctor` を実行してください。ブリッジが起動しない場合は、データディレクトリの `bridge.log` に `failed to start:` の行がないか確認します。
+
+| 症状 | 原因と対処 |
+|---|---|
+| `このシステムではスクリプトの実行が無効になっている` と表示される | `powershell -NoProfile -ExecutionPolicy Bypass -File <スクリプト>` の形で実行してください。 |
+| `まだ設定されていません。先に init または setup を実行してください（<dir>）`、または `install-task.ps1` が `設定ファイルがありません` と表示する | 初期設定したものとは別のデータディレクトリを読んでいます。`config.json` がある場所を `GEMINI_PC_BRIDGE_HOME` に設定するか（[手順 1](#手順-1-インストールと初期設定)）、`init` を実行してください。 |
+| `status` でポートが `(stopped)` と表示される | ブリッジが起動していません。`bridge.log` を確認してください。ポートを使っているプロセスは `Get-NetTCPConnection -LocalPort 18443 -State Listen` で確認できます。 |
+| `pair` で `ブリッジが起動していません` と表示される | 先にブリッジを起動してください（[手順 3](#手順-3-ブリッジの起動)）。 |
+| `pair` で `tailscale モードではペアリングは不要です` と表示される | 想定どおりの動作です。`tailscale` モードでは tailnet 内から同意画面で承認します。 |
+| `doctor` の `config` が FAIL | `config.json` の検証に失敗しています。詳細に問題の項目名が出るので、修正して再起動してください。 |
+| `doctor` の `acl` が FAIL（`broad Allow ACE detected`） | データディレクトリが Everyone または Users から読める状態です。下のコマンドで権限を絞ってください。 |
+| `doctor` の `metadata` が FAIL | 公開 URL がブリッジに届いていません。トンネルまたは Funnel が動いていて公開ポートへ転送していること、`exposure.publicBaseUrl` がその URL であることを確認してください。 |
+| `doctor` の `exposure` が FAIL | 管理画面がインターネットから届く状態です。公開ポート（`18443`）だけを転送してください。`tailscale` モードでは `expose.ps1 -Off` を実行してから `expose.ps1` を再実行します。 |
+| 同意画面: `ペアリング待機中ではありません` | ペアリング枠が開いていません。`node dist\cli.js pair 10` を実行し、Gemini から接続をやり直してください。 |
+| 同意画面: `ペアリングが無効になりました` | コードの誤入力が上限に達しました。`pair` を再実行して新しいコードを使ってください。 |
+| 同意画面: `許可されていないホスト名からの要求です。` | プロキシが `Host` ヘッダーを書き換えています。元のホスト名を転送してください（[手順 2](#方式-a-public-httpscloudflare-tunnel--caddy--nginx)）。 |
+| 同意画面: `クライアント ID または戻り先 URL が正しくありません。` | Gemini に入力したクライアント ID が一致していません。入力し直すか、資格情報が手元にない場合は `setup --rotate-secret` で新しいシークレットと合わせて再表示してください。 |
+| 同意画面: `tailnet 内から開いたときだけ使えます` | `tailscale` モードでは、許可した Tailscale アカウントでサインインしている tailnet 内の端末から開いてください。 |
+| ツール呼び出しが `The bridge is paused by the PC owner` で失敗する | `node dist\cli.js resume` を実行するか、`/admin` から再開してください。 |
+
+データディレクトリの権限を自分のアカウントと `SYSTEM` だけに絞るコマンド（`init` と同じ処理）:
+
+```powershell
+$dir = if ($env:GEMINI_PC_BRIDGE_HOME) { $env:GEMINI_PC_BRIDGE_HOME } else { "$env:LOCALAPPDATA\gemini-pc-bridge" }
+icacls $dir /inheritance:r /remove '*S-1-1-0' /remove '*S-1-5-32-545' /grant:r "${env:USERNAME}:(OI)(CI)F" '*S-1-5-18:(OI)(CI)F'
+```
 
 ## Gemini Web 連携時の既知の制約
 
