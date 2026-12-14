@@ -1,6 +1,7 @@
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, sep } from 'node:path';
+import { CLI_COMMAND } from './cli/command.js';
 import { resolveNormalizedRealPath, toLocalDrivePath } from './security/deny.js';
 import { writeFileAtomic } from './util/atomic.js';
 
@@ -127,7 +128,7 @@ export interface BridgeConfigV2 {
 
 export class ConfigMissingError extends Error {
   constructor(path: string) {
-    super(`config not found: ${path} (run "npm run cli -- setup" first)`);
+    super(`config not found: ${path} (run "${CLI_COMMAND} init" first)`);
     this.name = 'ConfigMissingError';
   }
 }

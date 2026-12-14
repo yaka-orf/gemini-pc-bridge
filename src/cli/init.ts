@@ -18,6 +18,9 @@ import { randomToken, sha256Hex } from '../crypto.js';
 import { detectCliLocale, type Locale } from '../i18n/index.js';
 import { restrictDirAcl } from '../platform/acl.js';
 import { openRuntime } from '../runtime.js';
+import { CLI_COMMAND } from './command.js';
+
+const INSTALL_TASK_COMMAND = 'powershell -NoProfile -ExecutionPolicy Bypass -File .\\scripts\\install-task.ps1';
 
 export interface InitIo {
   out: (s: string) => void;
@@ -361,8 +364,8 @@ export async function runInit(opts: InitOptions): Promise<number> {
     );
     io.out(
       ja
-        ? '常駐登録: .\\scripts\\install-task.ps1 （手動起動: gemini-pc-bridge serve）'
-        : 'Autostart setup: .\\scripts\\install-task.ps1 (or run manually: gemini-pc-bridge serve)',
+        ? `常駐登録: ${INSTALL_TASK_COMMAND}（手動起動: ${CLI_COMMAND} serve）`
+        : `Autostart setup: ${INSTALL_TASK_COMMAND} (or run manually: ${CLI_COMMAND} serve)`,
     );
     return 0;
   } finally {

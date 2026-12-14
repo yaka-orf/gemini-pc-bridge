@@ -1,3 +1,4 @@
+import { CLI_COMMAND } from '../cli/command.js';
 import type { Messages } from './index.js';
 
 export const en = {
@@ -131,7 +132,7 @@ export const en = {
   'cli.stoppedParen': '(stopped)',
   'cli.listenEndpoint': '127.0.0.1:{port} {state}',
   'cli.usage': [
-    'usage: gemini-pc-bridge <command>',
+    `usage: ${CLI_COMMAND} <command>`,
     '  init                     Interactive setup wizard (creates v2 config.json)',
     '  serve [--data-dir <dir>] Run the bridge in the foreground',
     '  doctor                   Run 7-point environment and exposure diagnostics',
@@ -145,7 +146,7 @@ export const en = {
     '  pause | resume           Pause or resume all tool calls',
     '  workspace list|add|remove Manage registered workspaces',
   ].join('\n'),
-  'cli.notConfigured': 'Not configured yet. Run init or setup first ({dir}).',
+  'cli.notConfigured': `Not configured yet. Run ${CLI_COMMAND} init first ({dir}).`,
   'cli.alreadyConfiguredSetup': 'Already configured. Run setup --rotate-secret to rotate the client secret.',
   'cli.secretRotated': 'All existing connections have been revoked. Update the client secret in Gemini and reconnect.',
   'cli.credentialsIntro': 'Enter the following values in Gemini ("Connect to MCP server"). The client secret is shown only once.',
@@ -174,7 +175,7 @@ export const en = {
   'cli.wsRemoved': 'Workspace removed: {name}',
   'cli.pairInvalidMinutes': 'Minutes must be an integer between 1 and 30.',
   'cli.pairNotApplicable': 'Pairing is not used in tailscale mode (approve via /authorize over your tailnet).',
-  'cli.pairBridgeNotRunning': 'Bridge is not running. Start it first with gemini-pc-bridge serve.',
+  'cli.pairBridgeNotRunning': `Bridge is not running. Start it first with ${CLI_COMMAND} serve.`,
   'cli.pairOpened': 'Pairing window opened (expires at {expiresAt})',
   'cli.pairCodeLine': 'Pairing code: {code}',
   'cli.migrateAlreadyV2': 'Configuration is already in v2 format (no changes made).',

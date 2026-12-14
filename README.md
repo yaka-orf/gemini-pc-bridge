@@ -396,7 +396,7 @@ Run `node dist\cli.js status` and `node dist\cli.js doctor` first. If the bridge
 | Symptom | Cause and fix |
 |---|---|
 | `running scripts is disabled on this system` | Run the script with `powershell -NoProfile -ExecutionPolicy Bypass -File <script>`. |
-| `Not configured yet. Run init or setup first (<dir>)`, or `install-task.ps1` reports `Configuration not found` | The command reads a different data directory from the one you initialized. Set `GEMINI_PC_BRIDGE_HOME` to the directory that holds `config.json` ([Step 1](#step-1-install-and-initialize)), or run `init`. |
+| `Not configured yet. Run node dist\cli.js init first (<dir>)`, or `install-task.ps1` reports `Configuration not found` | The command reads a different data directory from the one you initialized. Set `GEMINI_PC_BRIDGE_HOME` to the directory that holds `config.json` ([Step 1](#step-1-install-and-initialize)), or run `init`. |
 | `status` shows a port as `(stopped)` | The bridge is not running. Check `bridge.log`. To see which process holds a port, run `Get-NetTCPConnection -LocalPort 18443 -State Listen`. |
 | `pair`: `Bridge is not running.` | Start the bridge first ([Step 3](#step-3-start-the-bridge)). |
 | `pair`: `Pairing is not used in tailscale mode` | Expected: in `tailscale` mode, approve the consent page from your tailnet instead. |

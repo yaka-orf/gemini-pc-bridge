@@ -21,6 +21,7 @@ import {
   type PendingAuthorizeRequest,
 } from './authorize-shared.js';
 import { escapeHtml, page } from './html.js';
+import { CLI_COMMAND } from '../cli/command.js';
 
 export interface PublicAppDeps {
   cfg: BridgeConfig | BridgeConfigV2;
@@ -73,7 +74,7 @@ export function createPublicApp(deps: PublicAppDeps, mcpRouter?: Router): expres
     const expectedHost = new URL(publicBaseUrl).host;
     const pending = new Map<string, PendingAuthorizeRequest>();
     const locale = (): Locale => getCfg().locale;
-    const pairCmd = 'gemini-pc-bridge pair';
+    const pairCmd = `${CLI_COMMAND} pair`;
 
     const renderConsentForm = (loc: Locale, id: string, entry: PendingAuthorizeRequest, errorMsg?: string): string => {
       const rows = [

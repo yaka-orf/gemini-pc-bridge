@@ -62,6 +62,9 @@ describe('cli init ウィザード', () => {
     expect(cfg.workspaces).toEqual([{ name: 'my-project', path: ws1 }]);
     expect(lines.join('\n')).toContain('At least one workspace is required');
     expect(lines.join('\n')).toContain('Client Secret:');
+    expect(lines.join('\n')).toContain('powershell -NoProfile -ExecutionPolicy Bypass -File .\\scripts\\install-task.ps1');
+    expect(lines.join('\n')).toContain('node dist\\cli.js serve');
+    expect(lines.join('\n')).not.toContain('gemini-pc-bridge');
     expect(readFileSync(join(dataDir, CONFIG_FILE), 'utf8')).not.toContain(
       lines.find((l) => l.startsWith('Client Secret:'))!.split(':').slice(1).join(':').trim(),
     );

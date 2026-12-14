@@ -50,6 +50,10 @@ test('設定がなければ ConfigMissingError', () => {
   expect(() => loadConfig(dir)).toThrow(ConfigMissingError);
 });
 
+test('ConfigMissingError は node dist\\cli.js init を案内する', () => {
+  expect(new ConfigMissingError('X').message).toContain('node dist\\cli.js init');
+});
+
 test('save → load で往復する', () => {
   const dir = mkdtempSync(join(tmpdir(), 'gpb-cfg-'));
   const cfg = sampleConfig(dir);

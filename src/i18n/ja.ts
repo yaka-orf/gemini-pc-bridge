@@ -1,3 +1,4 @@
+import { CLI_COMMAND } from '../cli/command.js';
 import type { Messages } from './index.js';
 
 export const ja = {
@@ -131,7 +132,7 @@ export const ja = {
   'cli.stoppedParen': '(停止中)',
   'cli.listenEndpoint': '127.0.0.1:{port} {state}',
   'cli.usage': [
-    'usage: gemini-pc-bridge <command>',
+    `usage: ${CLI_COMMAND} <command>`,
     '  init                     対話式セットアップウィザード（v2 config.json を作成）',
     '  serve [--data-dir <dir>] ブリッジをフォアグラウンド起動',
     '  doctor                   環境・設定・公開状態の 7 項目診断',
@@ -145,7 +146,7 @@ export const ja = {
     '  pause | resume           すべてのツール呼び出しの一時停止 / 再開',
     '  workspace list|add|remove 作業フォルダーの管理',
   ].join('\n'),
-  'cli.notConfigured': 'まだ設定されていません。先に init または setup を実行してください（{dir}）。',
+  'cli.notConfigured': `まだ設定されていません。先に ${CLI_COMMAND} init を実行してください（{dir}）。`,
   'cli.alreadyConfiguredSetup': 'すでに設定済みです。シークレットを作り直す場合は setup --rotate-secret を実行してください。',
   'cli.secretRotated': '既存の接続はすべて失効しました。Gemini 側でシークレットを入れ直して再接続してください。',
   'cli.credentialsIntro': 'Gemini の「MCP サーバーに接続」に次の値を入力してください。シークレットはこの画面にしか表示されません。',
@@ -174,7 +175,7 @@ export const ja = {
   'cli.wsRemoved': '作業フォルダーを削除しました: {name}',
   'cli.pairInvalidMinutes': '分数には 1〜30 の整数を指定してください。',
   'cli.pairNotApplicable': 'tailscale モードではペアリングは不要です（tailnet 内の /authorize から承認してください）。',
-  'cli.pairBridgeNotRunning': 'ブリッジが起動していません。先に gemini-pc-bridge serve で起動してください。',
+  'cli.pairBridgeNotRunning': `ブリッジが起動していません。先に ${CLI_COMMAND} serve で起動してください。`,
   'cli.pairOpened': 'ペアリングを開放しました（有効期限: {expiresAt}）',
   'cli.pairCodeLine': 'ペアリングコード: {code}',
   'cli.migrateAlreadyV2': '設定はすでに v2 形式です（変更なし）。',

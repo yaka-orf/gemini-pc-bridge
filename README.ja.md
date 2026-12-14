@@ -394,7 +394,7 @@ node dist\cli.js doctor
 | 症状 | 原因と対処 |
 |---|---|
 | `このシステムではスクリプトの実行が無効になっている` と表示される | `powershell -NoProfile -ExecutionPolicy Bypass -File <スクリプト>` の形で実行してください。 |
-| `まだ設定されていません。先に init または setup を実行してください（<dir>）`、または `install-task.ps1` が `設定ファイルがありません` と表示する | 初期設定したものとは別のデータディレクトリを読んでいます。`config.json` がある場所を `GEMINI_PC_BRIDGE_HOME` に設定するか（[手順 1](#手順-1-インストールと初期設定)）、`init` を実行してください。 |
+| `まだ設定されていません。先に node dist\cli.js init を実行してください（<dir>）`、または `install-task.ps1` が `設定ファイルがありません` と表示する | 初期設定したものとは別のデータディレクトリを読んでいます。`config.json` がある場所を `GEMINI_PC_BRIDGE_HOME` に設定するか（[手順 1](#手順-1-インストールと初期設定)）、`init` を実行してください。 |
 | `status` でポートが `(stopped)` と表示される | ブリッジが起動していません。`bridge.log` を確認してください。ポートを使っているプロセスは `Get-NetTCPConnection -LocalPort 18443 -State Listen` で確認できます。 |
 | `pair` で `ブリッジが起動していません` と表示される | 先にブリッジを起動してください（[手順 3](#手順-3-ブリッジの起動)）。 |
 | `pair` で `tailscale モードではペアリングは不要です` と表示される | 想定どおりの動作です。`tailscale` モードでは tailnet 内から同意画面で承認します。 |

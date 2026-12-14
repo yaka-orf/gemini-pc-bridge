@@ -93,6 +93,18 @@ test('setup 前の status は 1、未知のコマンドは 2', async () => {
   expect(await runCli(['nope'], io())).toBe(2);
 });
 
+test('help/usage は node dist\\cli.js を案内する', async () => {
+  expect(await runCli(['--help'], io())).toBe(0);
+  const out = lines.join('\n');
+  expect(out.split('\n')[0]).toBe('usage: node dist\\cli.js <command>');
+  expect(out).not.toContain('gemini-pc-bridge ');
+});
+
+test('未設定時は node dist\\cli.js init を案内する', async () => {
+  expect(await runCli(['status'], io())).toBe(1);
+  expect(lines.join('\n')).toContain('node dist\\cli.js init');
+});
+
 test('connections と revoke <id> で接続一覧表示と個別失効ができる', async () => {
   await runCli(['setup'], io());
   const cfg = loadConfig(home);
@@ -247,7 +259,10 @@ test('pair: 範囲外引数は 2、tailscale / 未起動は 1、成功時は 0 �
       throw new BridgeNotRunningError();
     },
   } as unknown as IpcClient;
+  lines = [];
   expect(await runCli(['pair'], { ...io(), ipc: mockDownIpc })).toBe(1);
+  expect(lines.join('\n')).toContain('node dist\\cli.js serve');
+  expect(lines.join('\n')).not.toContain('gemini-pc-bridge');
 
   // 成功 -> 0
   lines = [];

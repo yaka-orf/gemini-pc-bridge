@@ -234,6 +234,8 @@ describe('public-https モードの /authorize', () => {
     expect(closed.headers['content-security-policy']).toContain("frame-ancestors 'none'");
     expect(closed.text).not.toContain('/icon.svg');
     expect(closed.text).not.toContain('/favicon.ico');
+    expect(closed.text).toContain('node dist\\cli.js pair');
+    expect(closed.text).not.toContain('gemini-pc-bridge pair');
   });
 
   test('POST /authorize の 6 段階検証順（Host→pairing→pending→CSRF→誤入力 2 回保持＆3 回破棄→承認）', async () => {
