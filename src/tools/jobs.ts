@@ -1,6 +1,7 @@
 import { execFile, spawnSync, type ChildProcess } from 'node:child_process';
 import { closeSync, createWriteStream, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, statSync, unlinkSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { Worker } from 'node:worker_threads';
 import { randomToken } from '../crypto.js';
 import type { AccessPolicy } from '../security/access-policy.js';
 import { assertLocalAbsolutePath, DeniedError } from '../security/deny.js';
@@ -98,6 +99,7 @@ const MAX_FILTER_SCAN_BYTES = 2 * 1024 * 1024;
 const MAX_FILTER_SCAN_LINES = 50_000;
 const MAX_MATCH_LINE_CHARS = 1000;
 const MAX_SUMMARY_COMMAND_CHARS = 500;
+const DEFAULT_FILTER_TIMEOUT_MS = 5_000;
 export const MAX_JOB_WAIT_SEC = 50;
 
 export function clampJobWaitSec(waitSec: number): number {
@@ -155,14 +157,29 @@ interface Job {
   lastOrphanCheckAt?: number;
 }
 
+export interface JobManagerOptions {
+  /** How long a filterRegex may run over a log before it is stopped (default 5 s). */
+  filterTimeoutMs?: number;
+}
+
+/** A validated filterRegex request. */
+interface LogFilter {
+  source: string;
+  contextLines: number;
+  maxMatches: number;
+}
+
 /** Long-running PowerShell commands whose output is written to jobs\<id>.log. */
 export class JobManager {
   private readonly jobs = new Map<string, Job>();
+  private readonly filterTimeoutMs: number;
 
   constructor(
     private readonly jobsDir: string,
     private readonly maxRunning = 5,
+    options: JobManagerOptions = {},
   ) {
+    this.filterTimeoutMs = options.filterTimeoutMs ?? DEFAULT_FILTER_TIMEOUT_MS;
     this.loadPersisted();
   }
 
@@ -228,10 +245,13 @@ export class JobManager {
     return this.snapshot(job, opts);
   }
 
+  /** Like get(), and also the only way to use filterRegex: the regex runs in a worker with a time limit. */
   async wait(id: string, waitSec: number, opts: number | GetJobOptions = 20_000, accessPolicy?: AccessPolicy): Promise<JobInfo | null> {
     const job = this.jobs.get(id);
     if (!job) return null;
     assertJobVisible(job.info.cwd, accessPolicy);
+    const o: GetJobOptions = typeof opts === 'number' ? { tailChars: opts } : opts;
+    const filter = o.filterRegex !== undefined ? parseLogFilter(o) : undefined;
     this.refreshOrphan(job);
     if (job.info.status === 'running' && job.done && waitSec > 0) {
       const ms = clampJobWaitSec(waitSec) * 1000;
@@ -244,7 +264,8 @@ export class JobManager {
       ]);
       if (timer) clearTimeout(timer);
     }
-    return this.snapshot(job, opts);
+    if (filter) return this.filteredSnapshot(job, filter);
+    return this.snapshot(job, o);
   }
 
   async stop(id: string): Promise<JobInfo | null> {
@@ -434,41 +455,32 @@ export class JobManager {
     }
   }
 
+  private async filteredSnapshot(job: Job, filter: LogFilter): Promise<JobInfo> {
+    const filtered = await filterJobLog(job.logPath, filter, this.filterTimeoutMs);
+    return {
+      ...job.info,
+      durationMs: computeDurationMs(job.info.startedAt, job.info.endedAt),
+      logBytes: fileSizeOrZero(job.logPath),
+      ...(job.info.orphaned ? { note: ORPHAN_NOTE } : {}),
+      outputTail: '',
+      matches: filtered.matches,
+      totalMatches: filtered.totalMatches,
+      truncatedMatches: filtered.truncatedMatches,
+      scannedBytes: filtered.scannedBytes,
+    };
+  }
+
   private snapshot(job: Job, opts: number | GetJobOptions): JobInfo {
     const o: GetJobOptions = typeof opts === 'number' ? { tailChars: opts } : opts;
-    if (o.filterRegex !== undefined && (o.offset !== undefined || o.headChars !== undefined)) {
-      throw new Error('filterRegex cannot be combined with offset or headChars');
+    if (o.filterRegex !== undefined) {
+      // A user regex must not run on the main thread: see wait().
+      throw new Error('filterRegex is only supported by wait()');
     }
     if (o.offset !== undefined && o.headChars !== undefined) {
       throw new Error('offset cannot be combined with headChars');
     }
     const durationMs = computeDurationMs(job.info.startedAt, job.info.endedAt);
     const logBytes = fileSizeOrZero(job.logPath);
-    if (o.filterRegex !== undefined) {
-      if (o.filterRegex.length === 0 || o.filterRegex.length > MAX_FILTER_REGEX_LEN) {
-        throw new Error(`filterRegex must be 1..${MAX_FILTER_REGEX_LEN} characters`);
-      }
-      let regex: RegExp;
-      try {
-        regex = new RegExp(o.filterRegex, 'i');
-      } catch (e) {
-        throw new Error(`invalid filterRegex: ${e instanceof Error ? e.message : String(e)}`);
-      }
-      const contextLines = Math.min(5, Math.max(0, Math.floor(o.contextLines ?? 0)));
-      const maxMatches = Math.min(200, Math.max(1, Math.floor(o.maxMatches ?? 50)));
-      const filtered = filterJobLog(job.logPath, regex, contextLines, maxMatches);
-      return {
-        ...job.info,
-        durationMs,
-        logBytes,
-        ...(job.info.orphaned ? { note: ORPHAN_NOTE } : {}),
-        outputTail: '',
-        matches: filtered.matches,
-        totalMatches: filtered.totalMatches,
-        truncatedMatches: filtered.truncatedMatches,
-        scannedBytes: filtered.scannedBytes,
-      };
-    }
     if (o.offset !== undefined) {
       const maxChars = Math.min(200_000, Math.max(1, Math.floor(o.maxChars ?? o.tailChars ?? 20_000)));
       const chunk = readFromOffset(job.logPath, o.offset, maxChars);
@@ -623,53 +635,117 @@ function readHead(path: string, chars: number): string {
   }
 }
 
-function clipLogLine(line: string): string {
-  return line.length > MAX_MATCH_LINE_CHARS ? `${line.slice(0, MAX_MATCH_LINE_CHARS)}…` : line;
+/** Validates the filterRegex options; throws on a bad request before anything waits or reads. */
+function parseLogFilter(o: GetJobOptions): LogFilter {
+  if (o.offset !== undefined || o.headChars !== undefined) {
+    throw new Error('filterRegex cannot be combined with offset or headChars');
+  }
+  const source = o.filterRegex ?? '';
+  if (source.length === 0 || source.length > MAX_FILTER_REGEX_LEN) {
+    throw new Error(`filterRegex must be 1..${MAX_FILTER_REGEX_LEN} characters`);
+  }
+  try {
+    new RegExp(source, 'i');
+  } catch (e) {
+    throw new Error(`invalid filterRegex: ${e instanceof Error ? e.message : String(e)}`);
+  }
+  return {
+    source,
+    contextLines: Math.min(5, Math.max(0, Math.floor(o.contextLines ?? 0))),
+    maxMatches: Math.min(200, Math.max(1, Math.floor(o.maxMatches ?? 50))),
+  };
 }
 
-function filterJobLog(
-  path: string,
-  regex: RegExp,
-  contextLines: number,
-  maxMatches: number,
-): { matches: JobLogMatch[]; totalMatches: number; truncatedMatches: boolean; scannedBytes: number } {
+type LogFilterResult = { matches: JobLogMatch[]; totalMatches: number; truncatedMatches: boolean; scannedBytes: number };
+
+/** Reads the last 2 MiB of a job log and filters its lines in a worker. */
+async function filterJobLog(path: string, filter: LogFilter, timeoutMs: number): Promise<LogFilterResult> {
+  let text: string;
+  let bytesRead = 0;
   try {
     const size = statSync(path).size;
     if (size === 0) return { matches: [], totalMatches: 0, truncatedMatches: false, scannedBytes: 0 };
     const bytes = Math.min(size, MAX_FILTER_SCAN_BYTES);
     const buf = Buffer.alloc(bytes);
     const fd = openSync(path, 'r');
-    let bytesRead = 0;
     try {
       bytesRead = readSync(fd, buf, 0, bytes, size - bytes);
     } finally {
       closeSync(fd);
     }
-    let text = buf.subarray(0, bytesRead).toString('utf8');
+    text = buf.subarray(0, bytesRead).toString('utf8');
     if (bytes < size) text = text.replace(/^\uFFFD+/, '');
-    const allLines = text.split(/\r?\n/);
-    if (allLines.length > 0 && allLines[allLines.length - 1] === '') allLines.pop();
-    const lines = allLines.length > MAX_FILTER_SCAN_LINES ? allLines.slice(-MAX_FILTER_SCAN_LINES) : allLines;
-
-    const matches: JobLogMatch[] = [];
-    let totalMatches = 0;
-    for (let i = 0; i < lines.length; i++) {
-      const line = lines[i]!;
-      if (!regex.test(line)) continue;
-      totalMatches++;
-      if (matches.length < maxMatches) {
-        const entry: JobLogMatch = { line: i + 1, text: clipLogLine(line) };
-        if (contextLines > 0) {
-          entry.before = lines.slice(Math.max(0, i - contextLines), i).map(clipLogLine);
-          entry.after = lines.slice(i + 1, Math.min(lines.length, i + 1 + contextLines)).map(clipLogLine);
-        }
-        matches.push(entry);
-      }
-    }
-    return { matches, totalMatches, truncatedMatches: totalMatches > matches.length, scannedBytes: bytesRead };
   } catch {
     return { matches: [], totalMatches: 0, truncatedMatches: false, scannedBytes: 0 };
   }
+  const { matches, totalMatches } = await runLogFilter(text, filter, timeoutMs);
+  return { matches, totalMatches, truncatedMatches: totalMatches > matches.length, scannedBytes: bytesRead };
+}
+
+/** Runs in the worker: matches each log line against the user's regex. */
+const LOG_FILTER_SOURCE = `
+const { parentPort, workerData } = require('node:worker_threads');
+const { text, source, contextLines, maxMatches, maxLines, maxLineChars } = workerData;
+const re = new RegExp(source, 'i');
+const clip = (l) => (l.length > maxLineChars ? l.slice(0, maxLineChars) + '\\u2026' : l);
+const all = text.split(/\\r?\\n/);
+if (all.length > 0 && all[all.length - 1] === '') all.pop();
+const lines = all.length > maxLines ? all.slice(-maxLines) : all;
+const matches = [];
+let totalMatches = 0;
+for (let i = 0; i < lines.length; i++) {
+  if (!re.test(lines[i])) continue;
+  totalMatches++;
+  if (matches.length < maxMatches) {
+    const entry = { line: i + 1, text: clip(lines[i]) };
+    if (contextLines > 0) {
+      entry.before = lines.slice(Math.max(0, i - contextLines), i).map(clip);
+      entry.after = lines.slice(i + 1, Math.min(lines.length, i + 1 + contextLines)).map(clip);
+    }
+    matches.push(entry);
+  }
+}
+parentPort.postMessage({ matches, totalMatches });
+`;
+
+/**
+ * Matches the user's regex in a worker thread, so a pattern with catastrophic backtracking cannot block
+ * the bridge's event loop. A worker that is not done in time is terminated.
+ */
+function runLogFilter(
+  text: string,
+  filter: LogFilter,
+  timeoutMs: number,
+): Promise<{ matches: JobLogMatch[]; totalMatches: number }> {
+  return new Promise((resolvePromise, rejectPromise) => {
+    const worker = new Worker(LOG_FILTER_SOURCE, {
+      eval: true,
+      workerData: {
+        text,
+        source: filter.source,
+        contextLines: filter.contextLines,
+        maxMatches: filter.maxMatches,
+        maxLines: MAX_FILTER_SCAN_LINES,
+        maxLineChars: MAX_MATCH_LINE_CHARS,
+      },
+    });
+    let settled = false;
+    const finish = (fn: () => void) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      void worker.terminate();
+      fn();
+    };
+    const timer = setTimeout(() => {
+      finish(() =>
+        rejectPromise(new Error(`filterRegex did not finish within ${timeoutMs / 1000}s; use a simpler pattern`)),
+      );
+    }, timeoutMs);
+    worker.on('message', (m: { matches: JobLogMatch[]; totalMatches: number }) => finish(() => resolvePromise(m)));
+    worker.on('error', (e: Error) => finish(() => rejectPromise(new Error(`filterRegex failed: ${e.message}`))));
+    worker.on('exit', () => finish(() => rejectPromise(new Error('filterRegex failed: worker exited early'))));
+  });
 }
 
 export function normalizeWinDir(p: string): string {

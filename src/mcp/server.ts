@@ -426,7 +426,7 @@ export function createMcpServer(ctx: ToolContext, caller: { tokenId: string }): 
         contextLines: a.contextLines,
         maxMatches: a.maxMatches,
       };
-      const job = a.waitSec ? await ctx.jobs.wait(a.jobId, a.waitSec, opts, policy) : ctx.jobs.get(a.jobId, opts, policy);
+      const job = await ctx.jobs.wait(a.jobId, a.waitSec ?? 0, opts, policy);
       if (!job) throw new Error(`no job with id ${a.jobId}`);
       return job;
     },

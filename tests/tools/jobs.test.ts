@@ -413,7 +413,7 @@ test('listSummaries は running 優先・開始降順で並び、status / cwdPre
   expect(m.get('j1', 1000, wsPolicy)?.id).toBe('j1');
 });
 
-test('get(id, { filterRegex, contextLines, maxMatches }) と headChars でログ抽出・先頭末尾取得ができる', () => {
+test('wait(id, 0, { filterRegex, contextLines, maxMatches }) と headChars でログ抽出・先頭末尾取得ができる', async () => {
   const dir = join(tempDir('gpb-jobs-filter-'), 'jobs');
   mkdirSync(dir, { recursive: true });
   const lines = [
@@ -443,7 +443,7 @@ test('get(id, { filterRegex, contextLines, maxMatches }) と headChars でログ
   const m = new JobManager(dir);
   managers.push(m);
 
-  const res = m.get('flt1', { filterRegex: 'error TS\\d+', contextLines: 1, maxMatches: 1 })!;
+  const res = (await m.wait('flt1', 0, { filterRegex: 'error TS\\d+', contextLines: 1, maxMatches: 1 }))!;
   expect(res.outputTail).toBe('');
   expect(res.totalMatches).toBe(2);
   expect(res.truncatedMatches).toBe(true);
@@ -460,7 +460,37 @@ test('get(id, { filterRegex, contextLines, maxMatches }) と headChars でログ
   expect(ht.outputTail).toContain('FOOTER_END_MARKER');
   expect(ht.outputTail).not.toContain('HEADER_START_MARKER');
 
-  expect(() => m.get('flt1', { filterRegex: '[invalid' })).toThrow();
-  expect(() => m.get('flt1', { filterRegex: 'err', offset: 0 })).toThrow();
+  await expect(m.wait('flt1', 0, { filterRegex: '[invalid' })).rejects.toThrow(/invalid filterRegex/);
+  await expect(m.wait('flt1', 0, { filterRegex: 'err', offset: 0 })).rejects.toThrow();
   expect(() => m.get('flt1', { headChars: 100, offset: 0 })).toThrow();
+});
+
+test('filterRegex の照合が時間内に終わらなければ打ち切ってエラーにする（ブリッジを止めない）', async () => {
+  const dir = join(tempDir('gpb-jobs-redos-'), 'jobs');
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(
+    join(dir, 'slow1.json'),
+    JSON.stringify({
+      id: 'slow1',
+      command: 'echo',
+      cwd: dir,
+      startedAt: '2026-12-14T00:00:00.000Z',
+      endedAt: '2026-12-14T00:00:01.000Z',
+      status: 'exited',
+      exitCode: 0,
+    }),
+  );
+  // (a+)+$ backtracks exponentially on a run of 'a' that ends in another character.
+  writeFileSync(join(dir, 'slow1.log'), Array.from({ length: 4 }, () => 'a'.repeat(27) + '!').join('\n') + '\n', 'utf8');
+
+  const m = new JobManager(dir, 5, { filterTimeoutMs: 300 });
+  managers.push(m);
+
+  const started = Date.now();
+  await expect(m.wait('slow1', 0, { filterRegex: '(a+)+$' })).rejects.toThrow(/filterRegex did not finish/);
+  expect(Date.now() - started).toBeLessThan(2000);
+
+  // The log can still be read and filtered afterwards.
+  const ok = (await m.wait('slow1', 0, { filterRegex: '!$' }))!;
+  expect(ok.totalMatches).toBe(4);
 });
