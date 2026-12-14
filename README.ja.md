@@ -6,14 +6,14 @@ Windows PC を Gemini（Web 版・スマホ版）のチャットやタスクか�
 
 ## 主な特徴
 
-- **ローカル完結のリスナー分離**: 常に `127.0.0.1` のみで待ち受け、公開側（既定 `:18443`）と管理側（既定 `:18444`）を分離します。
-- **2 つの公開方式**:
-  - `public-https`: Cloudflare Tunnel / Caddy / nginx などの HTTPS トンネル・リバースプロキシ経由。`/admin` はローカル専用、`gemini-pc-bridge pair` 実行中のみ 120 bit ワンタイムコードで `/authorize` を開放します。
+- 常にローカルの `127.0.0.1` のみで待ち受け、公開側（既定 `:18443`）と管理側（既定 `:18444`）のリスナーを分離します。
+- 2 つの公開方式
+  - `public-https`: Cloudflare Tunnel / Caddy / nginx などの HTTPS トンネル・リバースプロキシ経由。`/admin` はローカル専用で、`gemini-pc-bridge pair` の実行中のみ 120 bit ワンタイムコードで `/authorize` を開放します。
   - `tailscale`: Tailscale Funnel（公開側）＋ Tailscale Serve（tailnet 内専用の管理・同意画面）。
-- **最小権限の既定設定（v2）**:
+- 最小権限の既定設定（v2）
   - 既定は `workspace-only` + `files-only`（登録ワークスペース配下のファイル操作のみ、シェル無効）。
   - 必要に応じて `full`（PowerShell / バックグラウンドジョブ有効）や `full-pc` を明示的に選択できます。
-- **多層防御**: SSH 鍵・ブラウザプロファイル・クラウド資格情報・`.env`・データディレクトリ保護対象ファイルへの読み書きを統一拒否し、全操作を JSONL 監査ログに記録します。
+- 多層防御として、SSH 鍵・ブラウザプロファイル・クラウド資格情報・`.env`・データディレクトリ内の保護対象ファイルへの読み書きを一律に拒否し、全操作を JSONL 監査ログに記録します。
 
 ## 構成図
 
@@ -31,9 +31,9 @@ Gemini Web ──HTTPS──▶ Tailscale Funnel (:8443) ───────�
 
 - Windows 10 / 11
 - Node.js v26 以上
-- 任意: `ripgrep` (`rg`) — `search_files` の高速化に使用
+- 任意: `ripgrep` (`rg`)（`search_files` の高速化に使用）
 
-## クイックスタート
+## 導入手順
 
 ```powershell
 git clone https://github.com/yaka-orf/gemini-pc-bridge.git
@@ -45,9 +45,9 @@ node dist\cli.js init
 
 対話ウィザードが言語（`en`/`ja`）、公開方式、公開 URL、ワークスペース、ツールプロファイル、ローカルポートを設定し、クライアント ID とシークレット（1 回のみ表示）を発行します。
 
-### 1. `public-https` モードでの導入（Cloudflare Tunnel / Caddy / nginx）
+### 1. `public-https` モードでの導入
 
-1. HTTPS トンネルまたはリバースプロキシで **公開ポート（既定 `http://127.0.0.1:18443`）のみ** を公開 URL（例: `https://bridge.example.com`）へ転送します。
+1. Cloudflare Tunnel / Caddy / nginx などの HTTPS トンネルまたはリバースプロキシで **公開ポート（既定 `http://127.0.0.1:18443`）のみ** を公開 URL（例: `https://bridge.example.com`）へ転送します。
    - **重要**: 管理ポート（既定 `18444`）は絶対にインターネットへ公開しないでください。
 2. ブリッジを起動します。
    ```powershell
@@ -61,7 +61,7 @@ node dist\cli.js init
    ```powershell
    node dist\cli.js pair 10
    ```
-5. Gemini Web の「カスタマイズ → 連携サービス → ＋カスタム」で MCP URL（`https://bridge.example.com/mcp`）・クライアント ID・クライアント シークレットを登録し、同意画面で表示された 24 文字のペアリングコードを入力して承認します。
+5. Gemini Web の「カスタマイズ → 連携サービス → ＋カスタム」で MCP URL（`https://bridge.example.com/mcp`）・クライアント ID・クライアント シークレットを登録し、表示された 24 文字のペアリングコードを同意画面で入力して承認します。
 6. 管理画面はローカルブラウザから `http://127.0.0.1:18444/admin` を開きます。
 
 ### 2. `tailscale` モードでの導入
@@ -70,7 +70,9 @@ node dist\cli.js init
 2. `node dist\cli.js serve` で起動し、`node dist\cli.js doctor` で管理ポートが Funnel へ誤公開されていないことを確認します。
 3. Gemini Web へ `https://<node>.<tailnet>.ts.net:8443/mcp` を登録し、tailnet 内のブラウザで `https://<node>.<tailnet>.ts.net:9443/authorize` を承認します。
 
-### 3. タスクスケジューラへの常駐登録（管理者権限不要）
+### 3. タスクスケジューラへの常駐登録
+
+管理者権限は不要です。
 
 ```powershell
 .\scripts\install-task.ps1
@@ -93,12 +95,15 @@ node dist\cli.js init
 | `workspace list\|add\|remove` | ワークスペースの管理 |
 | `migrate` | v1 `config.json` を `config.json.v1.bak` へバックアップして v2 へ変換 |
 
-## Gemini Web 連携時の既知の制約（実測）
+## Gemini Web 連携時の既知の制約
 
-- **60 秒タイムアウト**: Gemini Web の 1 回の MCP ツール呼び出しには約 60 秒の上限があります。長時間コマンドは `start_job`（`waitSec: 50`）と `get_job` で分割実行してください。
-- **画像のインライン非表示**: ツール結果の画像はチャット画面に直接描画されない場合があるため、テキスト要約やログ出力を併用してください。
-- **ツール再同期後は新規チャットが必要**: ツールプロファイル変更や再接続後は、既存チャットではなく新しいチャットから接続し直してください。
-- **タスクでの明示指定**: Gemini タスクから確実に呼び出すには、プロンプト先頭で `@<登録した接続名>` を明示してください。
+実測で確認された制約です。
+
+- Gemini Web の 1 回の MCP ツール呼び出しには約 60 秒のタイムアウト上限があります。長時間コマンドは `start_job`（`waitSec: 50`）と `get_job` で分割実行してください。
+- ツール結果の画像はチャット画面に直接描画されない場合があるため、テキスト要約やログ出力を併用してください。
+- ツールプロファイル変更・再接続・ツール再同期のあとは、既存チャットではなく新しいチャットから接続し直してください。
+- Gemini タスクから確実に呼び出すには、プロンプト先頭で `@<登録した接続名>` を明示してください。
+- Gemini Web のチャットでは変更系ツール（`destructiveHint: true`）の実行前に確認画面が出ますが、タスク（Task）モードでは確認なしで自動実行されます（2026-12-14 実測）。MCP プロトコル上でブリッジ側からチャットとタスクを区別できないため、タスク利用時は `workspace-only` や `files-only`（または `read-only`）を基本とし、開発用途では専用の `git worktree` で作業対象を分離してください。
 
 ## 開発・テスト
 

@@ -99,6 +99,7 @@ The interactive wizard configures your language (`en`/`ja`), exposure mode, publ
 - **Inline images not rendered**: Image content returned by MCP tools may not render inline in Gemini Web; pair visual checks with text summaries.
 - **New chat required after tool resync**: After changing `toolProfile` or re-authorizing, start a new Gemini chat for updated tool definitions to take effect.
 - **Explicit `@` mention in Gemini Tasks**: Prefix task prompts with `@<your connection name>` to ensure Gemini invokes the bridge reliably.
+- **No confirmation prompt in Gemini Tasks (mutating tools)**: While Gemini Web Chat prompts before executing mutating tools (`destructiveHint: true`), Gemini Web **Task mode** executes them **without confirmation** (observed 2026-12-14), and MCP requests do not distinguish Chat from Task. Keep `workspace-only` and `files-only` (or `read-only`) unless you intend unattended execution, and isolate repositories with a dedicated `git worktree` when developing via Tasks.
 
 ## Development
 

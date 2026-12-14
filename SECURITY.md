@@ -14,12 +14,13 @@ Gemini PC Bridge is designed for **single-owner personal Windows PCs** connected
 4. **Defense-in-depth file & path restrictions**:
    - Only local drive paths (`C:\...`, `D:\...`) are permitted; UNC/network paths are rejected.
    - `AccessPolicy` enforces `workspace-only` containment via realpath resolution (blocking symlinks, junctions, and parent-repo Git traversal) and blocks reads/writes against sensitive credentials (SSH keys, browser profiles, cloud credentials, `.env`, `*.kdbx`, `*.tfvars`, `*.jks`, `*.keystore`, `*.p8`, `credentials.json`, and sensitive files in `dataDir`).
-5. **Client confirmation**: Mutating tools declare `destructiveHint: true` so Gemini prompts the user before execution.
+5. **Client confirmation (Chat only)**: Mutating tools declare `destructiveHint: true` so Gemini Web Chat prompts the user before execution. **Important:** In Gemini Web **Task mode**, mutating tools execute **without confirmation** (observed 2026-12-14), and MCP requests do not distinguish Chat from Task. Bridge-side controls (`accessMode: "workspace-only"`, `toolProfile`, deny rules, and `/admin` pause) are therefore the primary enforcement boundary when using Tasks.
 
 ## Prohibited & Discouraged Configurations
 
 - **NEVER expose the admin port (`18444`) to the public internet.** Only forward the public port (`18443`) through your HTTPS tunnel or reverse proxy. Run `gemini-pc-bridge doctor` to verify.
 - **`workspace-only` + `full` (PowerShell enabled)**: Shell commands run with your OS user privileges and can access files outside configured workspaces. This combination requires explicit opt-in (`allowShellInWorkspaceOnly: true`) and displays a persistent warning banner in `/admin`. Prefer `files-only` or `read-only` when strict workspace isolation is required.
+- **Gemini Tasks with `full` or `full-pc`**: Because Gemini Web Task mode executes mutating tools (`write_*`, `edit_*`, `run_powershell`, `start_job`) without a confirmation prompt, avoid combining Tasks with `full` or `full-pc` unless you explicitly accept unattended local command execution and isolate active repositories (e.g., via a dedicated `git worktree`).
 - **Host information tools in `workspace-only` mode**: `get_system_info`, `list_processes`, and `list_ports` return host metadata. If you do not want these exposed, add them to `security.disabledTools`.
 - **Shared or multi-user PCs**: This bridge assumes the OS user running the bridge is the sole authorized owner.
 
