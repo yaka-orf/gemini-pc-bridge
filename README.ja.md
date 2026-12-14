@@ -36,6 +36,8 @@ Gemini Web ──HTTPS──▶ Tailscale Funnel (:8443) ───────�
 ## クイックスタート
 
 ```powershell
+git clone https://github.com/yaka-orf/gemini-pc-bridge.git
+cd gemini-pc-bridge
 npm ci
 npm run build
 node dist\cli.js init

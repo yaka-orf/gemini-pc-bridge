@@ -36,6 +36,8 @@ Owner Device ──tailnet▶ Tailscale Serve (:9443) ────────�
 ## Quick Start
 
 ```powershell
+git clone https://github.com/yaka-orf/gemini-pc-bridge.git
+cd gemini-pc-bridge
 npm ci
 npm run build
 node dist\cli.js init

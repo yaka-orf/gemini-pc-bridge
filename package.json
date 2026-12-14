@@ -2,6 +2,25 @@
   "name": "gemini-pc-bridge",
   "version": "1.5.0",
   "description": "Local MCP bridge that lets Gemini securely operate a Windows PC over HTTPS",
+  "license": "MIT",
+  "author": "yaka-orf",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/yaka-orf/gemini-pc-bridge.git"
+  },
+  "homepage": "https://github.com/yaka-orf/gemini-pc-bridge#readme",
+  "bugs": {
+    "url": "https://github.com/yaka-orf/gemini-pc-bridge/issues"
+  },
+  "keywords": [
+    "mcp",
+    "gemini",
+    "model-context-protocol",
+    "windows",
+    "oauth2",
+    "tailscale",
+    "cloudflare-tunnel"
+  ],
   "type": "module",
   "bin": {
     "gemini-pc-bridge": "dist/cli.js"

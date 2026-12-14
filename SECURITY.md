@@ -26,4 +26,4 @@ Gemini PC Bridge is designed for **single-owner personal Windows PCs** connected
 ## Reporting a Vulnerability
 
 Please do **not** open a public GitHub issue for security vulnerabilities.
-Report security issues privately via GitHub Security Advisories (or directly to the repository maintainers) with reproduction steps and impact assessment.
+Report security issues privately via [GitHub Security Advisories](https://github.com/yaka-orf/gemini-pc-bridge/security/advisories) with reproduction steps and impact assessment.
