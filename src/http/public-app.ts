@@ -258,23 +258,52 @@ export function createPublicApp(deps: PublicAppDeps, mcpRouter?: Router): expres
 
   const bodyParsers = [express.urlencoded({ extended: false }), express.json()];
 
-  app.post('/token', ...bodyParsers, (req: Request, res: Response) => {
-    if (limiter.isLimited('token')) {
-      res
-        .status(429)
-        .set('Retry-After', String(limiter.retryAfterSec('token')))
-        .set('Cache-Control', 'no-store')
-        .json({ error: 'too_many_requests', error_description: 'too many failed authentication attempts' });
-      return;
+  /**
+   * Client authentication for /token and /revoke. Only failing callers are throttled: a client with the
+   * right secret always gets through, so an attacker cannot lock Gemini out by sending bad credentials.
+   */
+  const authenticateOrReject = (
+    key: 'token' | 'revoke',
+    req: Request,
+    res: Response,
+    body: Record<string, unknown>,
+    auditFailure: (code: string) => void,
+  ): string | null => {
+    try {
+      const creds = parseClientCredentials(req.headers, body);
+      authenticate(creds);
+      return creds.clientId!;
+    } catch (e) {
+      if (limiter.isLimited(key)) {
+        res
+          .status(429)
+          .set('Retry-After', String(limiter.retryAfterSec(key)))
+          .set('Cache-Control', 'no-store')
+          .json({ error: 'too_many_requests', error_description: 'too many failed authentication attempts' });
+        return null;
+      }
+      if (e instanceof OAuthError && e.status === 401) limiter.recordFailure(key);
+      auditFailure(errorCode(e));
+      sendOAuthError(res, e);
+      return null;
     }
+  };
+
+  app.post('/token', ...bodyParsers, (req: Request, res: Response) => {
     const body = (req.body ?? {}) as Record<string, unknown>;
     const grantType = str(body.grant_type);
     const reqScope = optStr(body.scope);
     const reqResource = optStr(body.resource);
+    const auditFailure = (code: string) =>
+      audit.append({
+        listener: 'public',
+        event: 'token',
+        ok: false,
+        detail: `${grantType}: ${code} scope=${reqScope ?? '(none)'} resource=${reqResource ?? '(none)'}`,
+      });
+    const clientId = authenticateOrReject('token', req, res, body, auditFailure);
+    if (clientId === null) return;
     try {
-      const creds = parseClientCredentials(req.headers, body);
-      authenticate(creds);
-      const clientId = creds.clientId!;
       let result: TokenResponse;
       if (grantType === 'authorization_code') {
         result = tokens.exchangeAuthCode({
@@ -296,36 +325,22 @@ export function createPublicApp(deps: PublicAppDeps, mcpRouter?: Router): expres
       });
       res.set('Cache-Control', 'no-store').set('Pragma', 'no-cache').json(result);
     } catch (e) {
-      if (e instanceof OAuthError && e.status === 401) limiter.recordFailure('token');
-      audit.append({
-        listener: 'public',
-        event: 'token',
-        ok: false,
-        detail: `${grantType}: ${errorCode(e)} scope=${reqScope ?? '(none)'} resource=${reqResource ?? '(none)'}`,
-      });
+      auditFailure(errorCode(e));
       sendOAuthError(res, e);
     }
   });
 
   app.post('/revoke', ...bodyParsers, (req: Request, res: Response) => {
-    if (limiter.isLimited('revoke')) {
-      res
-        .status(429)
-        .set('Retry-After', String(limiter.retryAfterSec('revoke')))
-        .set('Cache-Control', 'no-store')
-        .json({ error: 'too_many_requests', error_description: 'too many failed authentication attempts' });
-      return;
-    }
     const body = (req.body ?? {}) as Record<string, unknown>;
+    const auditFailure = (code: string) => audit.append({ listener: 'public', event: 'revoke', ok: false, detail: code });
+    const clientId = authenticateOrReject('revoke', req, res, body, auditFailure);
+    if (clientId === null) return;
     try {
-      const creds = parseClientCredentials(req.headers, body);
-      authenticate(creds);
-      tokens.revoke(str(body.token), creds.clientId!);
+      tokens.revoke(str(body.token), clientId);
       audit.append({ listener: 'public', event: 'revoke', ok: true });
       res.status(200).end();
     } catch (e) {
-      if (e instanceof OAuthError && e.status === 401) limiter.recordFailure('revoke');
-      audit.append({ listener: 'public', event: 'revoke', ok: false, detail: errorCode(e) });
+      auditFailure(errorCode(e));
       sendOAuthError(res, e);
     }
   });

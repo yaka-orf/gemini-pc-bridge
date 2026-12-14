@@ -17,9 +17,9 @@ import { AccessPolicy } from '../../src/security/access-policy.js';
 import { defaultDenyRules } from '../../src/security/deny.js';
 import { JobManager } from '../../src/tools/jobs.js';
 import { SkillCatalog } from '../../src/tools/skills.js';
-import { Semaphore } from '../../src/util/limits.js';
+import { FailureRateLimiter, Semaphore } from '../../src/util/limits.js';
 import { makeConfigV2, TEST_CLIENT_ID, TEST_LOGIN, TEST_SECRET, tempDir } from '../helpers.js';
-import { CHALLENGE, makeDeps, REDIRECT, VERIFIER } from '../http/fixtures.js';
+import { CHALLENGE, issueCode, makeDeps, REDIRECT, VERIFIER } from '../http/fixtures.js';
 
 let deps: ReturnType<typeof makeDeps>;
 let workDir: string;
@@ -127,6 +127,34 @@ describe('/mcp の認証', () => {
 
   test('GET /mcp は 405', async () => {
     expect((await fetch(`${pub}/mcp`)).status).toBe(405);
+  });
+
+  test('無効なトークンが続くと 429 になるが、有効なトークンの呼び出しは制限中でも通る', async () => {
+    const limitedApp = createPublicApp(
+      deps,
+      createMcpRouter({ cfg: deps.cfg, tokens: deps.tokens, ctx, authFailureLimiter: new FailureRateLimiter(2, 60_000) }),
+    );
+    const init = {
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'initialize',
+      params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'test', version: '0.0.0' } },
+    };
+    const post = (token: string) =>
+      request(limitedApp)
+        .post('/mcp')
+        .set('Authorization', `Bearer ${token}`)
+        .set('Accept', 'application/json, text/event-stream')
+        .send(init);
+    expect((await post('nope')).status).toBe(401);
+    expect((await post('nope')).status).toBe(401);
+    expect((await post('nope')).status).toBe(429);
+
+    const code = issueCode(deps.tokens);
+    const { access_token } = deps.tokens.exchangeAuthCode({ code, clientId: TEST_CLIENT_ID, redirectUri: REDIRECT, codeVerifier: VERIFIER });
+    const ok = await post(access_token);
+    expect(ok.status).toBe(200);
+    expect(ok.body.result.serverInfo.name).toBe('gemini-pc-bridge');
   });
 });
 

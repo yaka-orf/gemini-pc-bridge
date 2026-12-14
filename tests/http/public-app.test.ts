@@ -135,6 +135,26 @@ describe('/token', () => {
     expect(blocked.status).toBe(429);
     expect(blocked.headers['retry-after']).toBeTruthy();
   });
+
+  test('不正な認証で制限中でも、正しいクライアント認証の /token と /revoke は通る（第三者に締め出されない）', async () => {
+    const { FailureRateLimiter } = await import('../../src/util/limits.js');
+    const limitedApp = createPublicApp({ ...deps, authFailureLimiter: new FailureRateLimiter(2, 60_000) });
+    for (let i = 0; i < 3; i++) {
+      await request(limitedApp).post('/token').type('form').send({ ...codeGrant('x'), client_secret: 'bad' });
+      await request(limitedApp).post('/revoke').type('form').send({ token: 'x', client_id: TEST_CLIENT_ID, client_secret: 'bad' });
+    }
+
+    const ok = await request(limitedApp).post('/token').set('Authorization', basic).type('form').send(codeGrant(issueCode(deps.tokens)));
+    expect(ok.status).toBe(200);
+    const refreshed = await request(limitedApp)
+      .post('/token')
+      .set('Authorization', basic)
+      .type('form')
+      .send({ grant_type: 'refresh_token', refresh_token: ok.body.refresh_token });
+    expect(refreshed.status).toBe(200);
+    const revoked = await request(limitedApp).post('/revoke').set('Authorization', basic).type('form').send({ token: ok.body.refresh_token });
+    expect(revoked.status).toBe(200);
+  });
 });
 
 describe('/revoke とそのほか', () => {

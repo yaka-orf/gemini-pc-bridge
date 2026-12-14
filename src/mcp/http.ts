@@ -23,11 +23,8 @@ export function createMcpRouter(deps: McpRouterDeps): express.Router {
   const router = express.Router();
 
   // The bearer token is checked before the body is read, so an anonymous caller cannot make the bridge parse 8 MB.
+  // Only failing callers are throttled: a valid token always gets through, so nobody can lock Gemini out.
   const requireBearer = (req: Request, res: Response, next: NextFunction) => {
-    if (limiter.isLimited('mcp_auth')) {
-      res.status(429).set('Retry-After', String(limiter.retryAfterSec('mcp_auth'))).json({ error: 'too_many_requests' });
-      return;
-    }
     const header = req.get('authorization') ?? '';
     const match = /^Bearer\s+(\S+)\s*$/i.exec(header);
     const challenge = `Bearer resource_metadata="${resourceMetadata}", scope="${SCOPE}"`;
@@ -37,6 +34,10 @@ export function createMcpRouter(deps: McpRouterDeps): express.Router {
     }
     const caller = tokens.verifyAccessToken(match[1]);
     if (!caller) {
+      if (limiter.isLimited('mcp_auth')) {
+        res.status(429).set('Retry-After', String(limiter.retryAfterSec('mcp_auth'))).json({ error: 'too_many_requests' });
+        return;
+      }
       const { justTripped } = limiter.recordFailure('mcp_auth');
       ctx.audit.append({ listener: 'public', event: 'mcp_auth', ok: false, detail: 'invalid or expired token' });
       if (justTripped) {
