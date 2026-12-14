@@ -31,7 +31,7 @@ let secretFile: string;
 beforeAll(async () => {
   deps = makeDeps();
   workDir = tempDir('gpb-mcp-work-');
-  deps.cfg.workspaces = [{ name: 'sample-repo', path: String.raw`D:\ドキュメント\DEV\sample-repo`, description: 'Sample' }];
+  deps.cfg.workspaces = [{ name: 'sample-repo', path: String.raw`C:\Workspaces\sample-repo`, description: 'Sample' }];
   const secretDir = join(deps.dir, 'secret');
   mkdirSync(secretDir);
   secretFile = join(secretDir, 'note.txt');
@@ -179,7 +179,7 @@ describe('同意からツール呼び出しまで', () => {
     expect(instructions).toContain('C:\\');
     expect(instructions).toContain('D:\\');
     expect(instructions).toContain('sample-repo');
-    expect(instructions).toContain(String.raw`D:\ドキュメント\DEV\sample-repo`);
+    expect(instructions).toContain(String.raw`C:\Workspaces\sample-repo`);
     expect(instructions).toContain('Gemini Web cannot view image blocks');
     expect(instructions).not.toContain('screenshots or chart images on the PC, use read_image_file');
     expect(tools.find((t) => t.name === 'get_job')!.description).toContain('max 50');

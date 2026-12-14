@@ -74,20 +74,20 @@ describe('SkillCatalog', () => {
   test('query と limit で絞り込め、TTL 経過後に再スキャンされる', () => {
     const root = tempDir('gpb-catalog-');
     const dir = join(root, 'skills');
-    writeSkill(join(dir, 'sentinel-tester-development'), '---\nname: sentinel-tester-development\ndescription: Sentinel EA dev\n---\n');
+    writeSkill(join(dir, 'alpha-app-development'), '---\nname: alpha-app-development\ndescription: Alpha app dev\n---\n');
     writeSkill(join(dir, 'rust-windows-dev-setup'), '---\nname: rust-windows-dev-setup\ndescription: Rust on Windows\n---\n');
 
     let clock = 1_000_000;
     const deny = defaultDenyRules({ home: root, appData: root, localAppData: root, dataDir: root }, []);
     const catalog = new SkillCatalog(() => [{ dir, source: 'claude-skills', layout: 'direct' }], deny, 30_000, () => clock);
 
-    const r1 = catalog.list({ query: 'sentinel ea' });
+    const r1 = catalog.list({ query: 'alpha app' });
     expect(r1.total).toBe(2);
     expect(r1.matched).toBe(1);
-    expect(r1.skills[0]!.name).toBe('sentinel-tester-development');
+    expect(r1.skills[0]!.name).toBe('alpha-app-development');
 
     // TTL 内はキャッシュを返す
-    writeSkill(join(dir, 'nemesis-tester-development'), '---\nname: nemesis-tester-development\ndescription: Nemesis EA dev\n---\n');
+    writeSkill(join(dir, 'beta-app-development'), '---\nname: beta-app-development\ndescription: Beta app dev\n---\n');
     expect(catalog.list({}).total).toBe(2);
 
     // TTL 経過後は新しいスキルが見える
@@ -96,18 +96,18 @@ describe('SkillCatalog', () => {
     expect(catalog.list({ limit: 2 }).skills).toHaveLength(2);
   });
 
-  test('featuredDevSkills はワークスペース一致スキルと -development サフィックスのみを返す（CURATED_DEV_SKILLS 削除後）', () => {
+  test('featuredDevSkills はワークスペース一致スキルと -development サフィックスのみを返す', () => {
     const root = tempDir('gpb-featured-');
     const dir = join(root, 'skills');
-    writeSkill(join(dir, 'sentinel-tester-development'), '---\nname: sentinel-tester-development\ndescription: Sentinel\n---\n');
+    writeSkill(join(dir, 'alpha-app-development'), '---\nname: alpha-app-development\ndescription: Alpha\n---\n');
     writeSkill(join(dir, 'rust-windows-dev-setup'), '---\nname: rust-windows-dev-setup\ndescription: Rust\n---\n');
     writeSkill(join(dir, 'react-app-development'), '---\nname: react-app-development\ndescription: React\n---\n');
     writeSkill(join(dir, 'japan-weather-forecast'), '---\nname: japan-weather-forecast\ndescription: Weather\n---\n');
 
     const deny = defaultDenyRules({ home: root, appData: root, localAppData: root, dataDir: root }, []);
     const catalog = new SkillCatalog(() => [{ dir, source: 'claude-skills', layout: 'direct' }], deny);
-    const featured = catalog.featuredDevSkills([{ name: 'sentinel_tester', path: 'D:\\DEV\\sentinel_tester' }]);
-    expect(featured.map((s) => s.name)).toEqual(['sentinel-tester-development', 'react-app-development']);
+    const featured = catalog.featuredDevSkills([{ name: 'alpha_app', path: 'C:\\Workspaces\\alpha_app' }]);
+    expect(featured.map((s) => s.name)).toEqual(['alpha-app-development', 'react-app-development']);
   });
 
   test('workspace-only 時はワークスペース配下と features.skillDirs のみ走査し、設定参照変更でキャッシュを無効化する', () => {

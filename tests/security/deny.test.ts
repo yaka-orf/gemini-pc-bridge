@@ -17,7 +17,7 @@ const env = {
   home: 'C:\\Users\\u',
   appData: 'C:\\Users\\u\\AppData\\Roaming',
   localAppData: 'C:\\Users\\u\\AppData\\Local',
-  dataDir: 'C:\\GeminiPcBridgeData',
+  dataDir: 'C:\\TestBridgeData',
 };
 const rules = defaultDenyRules(env, []);
 
@@ -36,8 +36,8 @@ describe('既定の読み取り制限', () => {
     'D:\\x\\server.pem',
     'D:\\x\\cert.PFX',
     'D:\\x\\id_ed25519',
-    'C:\\GeminiPcBridgeData\\tokens.json',
-    'C:\\GeminiPcBridgeData\\config.json',
+    'C:\\TestBridgeData\\tokens.json',
+    'C:\\TestBridgeData\\config.json',
     'C:\\Users\\u\\Documents\\..\\.ssh\\id_rsa',
     'C:\\Users\\u\\.ssh',
     // ローカルのドライブ文字以外（共有・管理共有・デバイス名前空間）は一律で拒否
@@ -67,7 +67,7 @@ describe('既定の読み取り制限', () => {
 
   test.each([
     'D:\\proj\\src\\main.ts',
-    'C:\\GeminiPcBridgeData\\audit\\2026-12-06.jsonl',
+    'C:\\TestBridgeData\\audit\\2026-12-06.jsonl',
     'C:\\Users\\u\\Documents\\envelope.txt',
     'C:\\Users\\u\\.sshkeys-notes.txt',
     'C:\\Users\\u',
@@ -149,8 +149,8 @@ describe('assertLocalAbsolutePath と isPathUnderDirs', () => {
 
 describe('v1.5 拡充ルール（DATA_DIR / ブラウザ / クラウド / ファイル名 / glob / 書込保護統一）', () => {
   test.each([
-    'C:\\GeminiPcBridgeData\\runtime.token',
-    'C:\\GeminiPcBridgeData\\config.json.v1.bak',
+    'C:\\TestBridgeData\\runtime.token',
+    'C:\\TestBridgeData\\config.json.v1.bak',
     'C:\\Users\\u\\AppData\\Local\\BraveSoftware\\Brave-Browser\\User Data\\Default\\Cookies',
     'C:\\Users\\u\\AppData\\Local\\Vivaldi\\User Data\\Default\\Login Data',
     'C:\\Users\\u\\AppData\\Roaming\\Opera Software\\Opera Stable\\Cookies',
@@ -167,7 +167,7 @@ describe('v1.5 拡充ルール（DATA_DIR / ブラウザ / クラウド / ファ
   });
 
   test('dataDir 配下の audit\\*.jsonl は引き続き読取許可', () => {
-    expect(isReadDenied('C:\\GeminiPcBridgeData\\audit\\2026-12-14.jsonl', rules)).toBe(false);
+    expect(isReadDenied('C:\\TestBridgeData\\audit\\2026-12-14.jsonl', rules)).toBe(false);
   });
 
   test('extraPatterns の単純 glob 照合と ReDoS 入力での線形時間終了', () => {
@@ -188,7 +188,7 @@ describe('v1.5 拡充ルール（DATA_DIR / ブラウザ / クラウド / ファ
     expect(isWriteDenied('D:\\proj\\server.key', withPatterns, env.dataDir)).toBe(true);
     expect(isWriteDenied('D:\\proj\\passwords.kdbx', withPatterns, env.dataDir)).toBe(true);
     expect(isWriteDenied('D:\\proj\\my.secret', withPatterns, env.dataDir)).toBe(true);
-    expect(isWriteDenied('C:\\GeminiPcBridgeData\\audit\\2026-12-14.jsonl', withPatterns, env.dataDir)).toBe(true);
+    expect(isWriteDenied('C:\\TestBridgeData\\audit\\2026-12-14.jsonl', withPatterns, env.dataDir)).toBe(true);
     expect(isWriteDenied('D:\\proj\\src\\index.ts', withPatterns, env.dataDir)).toBe(false);
   });
 });
