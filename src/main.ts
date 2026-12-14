@@ -144,24 +144,28 @@ function logLine(dataDir: string, message: string): void {
   console.log(message);
 }
 
-/** Starts the bridge in the foreground, logging to bridge.log and exiting cleanly on signals or parent exit. */
+/** Starts the bridge in the foreground, logging to bridge.log and staying alive until a signal or parent exit. */
 export async function runBridgeForeground(dataDir: string = defaultDataDir()): Promise<void> {
   try {
     const b = await startBridge(dataDir);
     logLine(dataDir, `gemini-pc-bridge listening: public 127.0.0.1:${b.publicAddress.port}, admin 127.0.0.1:${b.adminAddress.port}`);
-    let shuttingDown = false;
-    const shutdown = () => {
-      if (shuttingDown) return;
-      shuttingDown = true;
-      logLine(dataDir, 'shutting down');
-      void b.close().then(() => process.exit(0));
-    };
-    process.on('SIGINT', shutdown);
-    process.on('SIGTERM', shutdown);
-    // Stop-ScheduledTask ends only the parent conhost.exe; follow it so the port is released.
-    watchParent(process.ppid, () => {
-      logLine(dataDir, `parent process ${process.ppid} exited`);
-      shutdown();
+    await new Promise<void>((resolveShutdown) => {
+      let shuttingDown = false;
+      const shutdown = () => {
+        if (shuttingDown) return;
+        shuttingDown = true;
+        stopWatch();
+        process.off('SIGINT', shutdown);
+        process.off('SIGTERM', shutdown);
+        logLine(dataDir, 'shutting down');
+        void b.close().finally(() => resolveShutdown());
+      };
+      const stopWatch = watchParent(process.ppid, () => {
+        logLine(dataDir, `parent process ${process.ppid} exited`);
+        shutdown();
+      });
+      process.on('SIGINT', shutdown);
+      process.on('SIGTERM', shutdown);
     });
   } catch (e: unknown) {
     logLine(dataDir, `failed to start: ${e instanceof Error ? e.message : String(e)}`);
@@ -172,5 +176,5 @@ export async function runBridgeForeground(dataDir: string = defaultDataDir()): P
 const isDirectRun = process.argv[1] !== undefined && pathToFileURL(resolve(process.argv[1])).href === import.meta.url;
 
 if (isDirectRun) {
-  void runBridgeForeground(defaultDataDir());
+  void runBridgeForeground(defaultDataDir()).then(() => process.exit(0));
 }

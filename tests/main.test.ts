@@ -7,7 +7,7 @@ import { expect, test } from 'vitest';
 import { runCli } from '../src/cli.js';
 import { saveConfig, saveConfigV2 } from '../src/config.js';
 import { pkceS256 } from '../src/crypto.js';
-import { startBridge } from '../src/main.js';
+import { runBridgeForeground, startBridge } from '../src/main.js';
 import { EMPTY_TOKEN_DB, TokenService, type TokenDb } from '../src/oauth/tokens.js';
 import { JsonStore } from '../src/store.js';
 import { getProcessStartTime } from '../src/tools/jobs.js';
@@ -311,4 +311,29 @@ test('public-https 構成で port: 0 起動でき、authorization_endpoint が p
     await b.close();
   }
   expect(existsSync(join(dir, 'runtime.token'))).toBe(false);
+});
+
+test('runBridgeForeground は起動直後に解決せず待ち受けを維持し、SIGINT で安全に終了して runtime.token を削除する', async () => {
+  const dir = join(tempDir('gpb-fg-'), 'data');
+  saveConfig(makeConfig(dir, { publicListen: { host: '127.0.0.1', port: 0 }, tailnetListen: { host: '127.0.0.1', port: 0 } }));
+  const tokenPath = join(dir, 'runtime.token');
+
+  let settled = false;
+  const fg = runBridgeForeground(dir).then(() => {
+    settled = true;
+  });
+
+  // runtime.token が生成されるまで待機
+  const deadline = Date.now() + 3000;
+  while (!existsSync(tokenPath) && Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, 30));
+  }
+  expect(existsSync(tokenPath)).toBe(true);
+  await new Promise((r) => setTimeout(r, 150));
+  expect(settled).toBe(false);
+
+  process.emit('SIGINT');
+  await fg;
+  expect(settled).toBe(true);
+  expect(existsSync(tokenPath)).toBe(false);
 });
