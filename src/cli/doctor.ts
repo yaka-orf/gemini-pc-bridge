@@ -59,11 +59,11 @@ async function defaultCheckAcl(dir: string): Promise<{ ok: boolean; detail: stri
   }
   const script =
     "$ErrorActionPreference = 'Stop'; " +
-    '$acl = Get-Acl -LiteralPath $env:GPB_ACL_TARGET; ' +
-    "$sids = @($acl.Access | Where-Object { $_.AccessControlType -eq 'Allow' } | ForEach-Object { " +
-    'try { $_.IdentityReference.Translate([System.Security.Principal.SecurityIdentifier]).Value } ' +
-    'catch { $_.IdentityReference.Value } }); ' +
-    '[string]::Join([char]10, $sids)';
+    '$acl = [System.IO.Directory]::GetAccessControl($env:GPB_ACL_TARGET); ' +
+    '$sids = foreach ($r in $acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier])) { ' +
+    'if ($r.AccessControlType -eq [System.Security.AccessControl.AccessControlType]::Allow) { $r.IdentityReference.Value } ' +
+    '}; ' +
+    '[string]::Join([char]10, @($sids))';
   try {
     const { stdout } = await execFileAsync(
       'powershell.exe',
