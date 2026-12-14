@@ -4,7 +4,7 @@
 
 .DESCRIPTION
   タスクスケジューラに「GeminiPcBridge」を登録し、ウィンドウを出さずに
-  conhost.exe --headless node.exe dist\main.js を実行する。
+  conhost.exe --headless node.exe dist\cli.js serve を実行する。
   異常終了から戻れるよう、1 分ごとにも起動を試みる（動いている間は何もしない）。
   タスク スケジューラの「失敗時の再起動」は、プロセスが落ちた場合には働かないため。
   一時的に止めたいときは Disable-ScheduledTask GeminiPcBridge（再開は Enable-ScheduledTask）。
@@ -12,8 +12,14 @@
 
 .PARAMETER Uninstall
   登録（とショートカット）を削除する。
+
+.PARAMETER DataDir
+  データディレクトリを明示指定する（省略時は既定のディレクトリを使用）。
 #>
-param([switch]$Uninstall)
+param(
+  [switch]$Uninstall,
+  [string]$DataDir
+)
 
 $ErrorActionPreference = 'Stop'
 $TaskName = 'GeminiPcBridge'
@@ -33,11 +39,15 @@ if ($Uninstall) {
 }
 
 $repo = Split-Path -Parent $PSScriptRoot
-$main = Join-Path $repo 'dist\main.js'
-if (-not (Test-Path $main)) { throw 'dist\main.js がありません。先に npm run build を実行してください。' }
+$cli = Join-Path $repo 'dist\cli.js'
+if (-not (Test-Path $cli)) { throw 'dist\cli.js がありません。先に npm run build を実行してください。' }
 $node = (Get-Command node.exe).Source
 $conhost = Join-Path $env:WINDIR 'System32\conhost.exe'
-$arguments = "--headless `"$node`" `"$main`""
+if ($DataDir) {
+  $arguments = "--headless `"$node`" `"$cli`" serve --data-dir `"$DataDir`""
+} else {
+  $arguments = "--headless `"$node`" `"$cli`" serve"
+}
 
 try {
   $action = New-ScheduledTaskAction -Execute $conhost -Argument $arguments -WorkingDirectory $repo

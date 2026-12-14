@@ -1,9 +1,19 @@
 {
   "name": "gemini-pc-bridge",
-  "version": "0.1.0",
-  "private": true,
-  "description": "MCP bridge that lets Gemini Tasks operate this Windows PC through Tailscale",
+  "version": "1.5.0",
+  "description": "Local MCP bridge that lets Gemini securely operate a Windows PC over HTTPS",
   "type": "module",
+  "bin": {
+    "gemini-pc-bridge": "dist/cli.js"
+  },
+  "files": [
+    "dist",
+    "scripts",
+    "README.md",
+    "README.ja.md",
+    "SECURITY.md",
+    "LICENSE"
+  ],
   "engines": {
     "node": ">=26"
   },

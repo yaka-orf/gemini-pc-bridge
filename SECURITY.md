@@ -1,0 +1,29 @@
+# Security Policy
+
+## Threat Model & Architecture
+
+Gemini PC Bridge is designed for **single-owner personal Windows PCs** connected to Gemini Web/Mobile via OAuth 2.1 + MCP over HTTPS.
+
+### Core Security Invariants
+
+1. **Loopback-only binding**: Both the public listener (default `127.0.0.1:18443`) and the admin/IPC listener (default `127.0.0.1:18444`) bind strictly to `127.0.0.1`.
+2. **Route & listener isolation**:
+   - `tailscale` mode: the public listener exposes strictly 6 routes (OAuth metadata, `/token`, `/revoke`, `/mcp`). `/authorize`, `/admin`, and icons are never mounted on the public listener.
+   - `public-https` mode: the public listener exposes strictly 8 routes (adds `GET/POST /authorize` gated by exact `Host` match, an active ephemeral pairing window, CSRF token, and a 120-bit one-time pairing code that is atomically consumed on success and invalidated after 3 failed attempts). `/admin` and icons are never mounted on the public listener.
+3. **Triple-guarded local IPC (`/internal/*`)**: Requires loopback `Host` (`127.0.0.1:<adminPort>` or `localhost:<adminPort>`), absence of proxy forwarding headers (`Tailscale-User-Login`, `X-Forwarded-For`, `X-Forwarded-Host`, `Forwarded`), and `Authorization: Bearer <runtime.token>` verified in constant time. `runtime.token` is ephemeral per process and restricted to the owner and `SYSTEM` via NTFS ACL.
+4. **Defense-in-depth file & path restrictions**:
+   - Only local drive paths (`C:\...`, `D:\...`) are permitted; UNC/network paths are rejected.
+   - `AccessPolicy` enforces `workspace-only` containment via realpath resolution (blocking symlinks, junctions, and parent-repo Git traversal) and blocks reads/writes against sensitive credentials (SSH keys, browser profiles, cloud credentials, `.env`, `*.kdbx`, `*.tfvars`, `*.jks`, `*.keystore`, `*.p8`, `credentials.json`, and sensitive files in `dataDir`).
+5. **Client confirmation**: Mutating tools declare `destructiveHint: true` so Gemini prompts the user before execution.
+
+## Prohibited & Discouraged Configurations
+
+- **NEVER expose the admin port (`18444`) to the public internet.** Only forward the public port (`18443`) through your HTTPS tunnel or reverse proxy. Run `gemini-pc-bridge doctor` to verify.
+- **`workspace-only` + `full` (PowerShell enabled)**: Shell commands run with your OS user privileges and can access files outside configured workspaces. This combination requires explicit opt-in (`allowShellInWorkspaceOnly: true`) and displays a persistent warning banner in `/admin`. Prefer `files-only` or `read-only` when strict workspace isolation is required.
+- **Host information tools in `workspace-only` mode**: `get_system_info`, `list_processes`, and `list_ports` return host metadata. If you do not want these exposed, add them to `security.disabledTools`.
+- **Shared or multi-user PCs**: This bridge assumes the OS user running the bridge is the sole authorized owner.
+
+## Reporting a Vulnerability
+
+Please do **not** open a public GitHub issue for security vulnerabilities.
+Report security issues privately via GitHub Security Advisories (or directly to the repository maintainers) with reproduction steps and impact assessment.

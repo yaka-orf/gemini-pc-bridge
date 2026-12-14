@@ -1,12 +1,13 @@
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer, type AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, test } from 'vitest';
 import { probeTcpPort, runCli } from '../src/cli.js';
-import { loadConfig } from '../src/config.js';
+import { BridgeNotRunningError, IpcClient, IpcHttpError } from '../src/cli/ipc-client.js';
+import { configFormat, loadConfig, loadConfigV2, saveConfigV2 } from '../src/config.js';
 import { pkceS256 } from '../src/crypto.js';
 import { openRuntime } from '../src/runtime.js';
-import { tempDir } from './helpers.js';
+import { makeConfigV2, tempDir } from './helpers.js';
 
 const savedEnv = process.env.GEMINI_PC_BRIDGE_HOME;
 let home: string;
@@ -196,4 +197,140 @@ test('status は公開側・管理側ポートの待受状態を表示し、prob
     await new Promise<void>((r) => srv.close(() => r()));
   }
   expect(await probeTcpPort('127.0.0.1', openPort)).toBe(false);
+});
+
+test('migrate: 未設定は 1、v1→v2 で config.json.v1.bak を作成し、再実行は冪等 0、v1＋既存 .v1.bak は上書きせず 1', async () => {
+  // 1. config.json 未存在 -> 1
+  expect(await runCli(['migrate'], io())).toBe(1);
+
+  // 2. v1 作成 → migrate で .v1.bak 作成 + v2 変換 -> 0
+  await runCli(['setup'], io());
+  expect(configFormat(home)).toBe('v1');
+  const v1Raw = readFileSync(join(home, 'config.json'), 'utf8');
+  expect(await runCli(['migrate'], io())).toBe(0);
+  expect(configFormat(home)).toBe('v2');
+  expect(existsSync(join(home, 'config.json.v1.bak'))).toBe(true);
+  expect(readFileSync(join(home, 'config.json.v1.bak'), 'utf8')).toBe(v1Raw);
+
+  // 3. 既に v2 なら .v1.bak があっても無変更で 0（冪等）
+  const v2Raw = readFileSync(join(home, 'config.json'), 'utf8');
+  expect(await runCli(['migrate'], io())).toBe(0);
+  expect(readFileSync(join(home, 'config.json'), 'utf8')).toBe(v2Raw);
+
+  // 4. v1 + 既存 .v1.bak -> 上書きせず 1
+  writeFileSync(join(home, 'config.json'), v1Raw, 'utf8');
+  writeFileSync(join(home, 'config.json.v1.bak'), 'KEEP_ME', 'utf8');
+  expect(await runCli(['migrate'], io())).toBe(1);
+  expect(readFileSync(join(home, 'config.json.v1.bak'), 'utf8')).toBe('KEEP_ME');
+  expect(configFormat(home)).toBe('v1');
+});
+
+test('pair: 範囲外引数は 2、tailscale / 未起動は 1、成功時は 0 でコードを表示', async () => {
+  await runCli(['setup'], io());
+
+  // 範囲外・非整数 -> 2
+  expect(await runCli(['pair', '0'], io())).toBe(2);
+  expect(await runCli(['pair', '31'], io())).toBe(2);
+  expect(await runCli(['pair', 'abc'], io())).toBe(2);
+
+  // tailscale (pairing_not_applicable) -> 1
+  const mockTailscaleIpc = {
+    pair: async () => {
+      throw new IpcHttpError(400, 'pairing_not_applicable');
+    },
+  } as unknown as IpcClient;
+  expect(await runCli(['pair', '5'], { ...io(), ipc: mockTailscaleIpc })).toBe(1);
+
+  // 未起動 -> 1
+  const mockDownIpc = {
+    pair: async () => {
+      throw new BridgeNotRunningError();
+    },
+  } as unknown as IpcClient;
+  expect(await runCli(['pair'], { ...io(), ipc: mockDownIpc })).toBe(1);
+
+  // 成功 -> 0
+  lines = [];
+  const mockOkIpc = {
+    pair: async () => ({ code: 'ABCD-EFGH-IJKL-MNOP-QRST-UVWX', expiresAt: '2026-12-14T12:00:00.000Z' }),
+  } as unknown as IpcClient;
+  expect(await runCli(['pair', '5'], { ...io(), ipc: mockOkIpc })).toBe(0);
+  expect(lines.join('\n')).toContain('ABCD-EFGH-IJKL-MNOP-QRST-UVWX');
+});
+
+test('pause / resume / status は稼働中ブリッジへ IPC 優先で問い合わせ、未起動時はオフラインフォールバックする', async () => {
+  const ws = join(tempDir('gpb-cli-v2ws-'), 'repo');
+  mkdirSync(ws, { recursive: true });
+  mkdirSync(home, { recursive: true });
+  saveConfigV2(
+    makeConfigV2(home, {
+      locale: 'en',
+      exposure: {
+        mode: 'public-https',
+        publicBaseUrl: 'https://bridge.example.com',
+        publicPort: 18443,
+        adminPort: 18444,
+      },
+      workspaces: [{ name: 'repo', path: ws }],
+    }),
+  );
+
+  const calls: string[] = [];
+  const mockIpc = {
+    pause: async () => {
+      calls.push('pause');
+      return { paused: true };
+    },
+    resume: async () => {
+      calls.push('resume');
+      return { paused: false };
+    },
+    status: async () => {
+      calls.push('status');
+      return {
+        paused: true,
+        mode: 'public-https' as const,
+        accessMode: 'workspace-only',
+        toolProfile: 'files-only',
+        pairingActive: true,
+        pairingExpiresAt: '2026-12-14T12:00:00.000Z',
+        uptimeSec: 42,
+      };
+    },
+  } as unknown as IpcClient;
+
+  lines = [];
+  expect(await runCli(['pause'], { ...io(), ipc: mockIpc, probePort: async () => true })).toBe(0);
+  expect(calls).toEqual(['pause', 'status']);
+  // IPC 経由の pause では CLI 側に二重監査ログを書かない
+  const auditDir = join(home, 'audit');
+  const auditBeforeOffline = existsSync(auditDir)
+    ? readdirSync(auditDir)
+        .map((f) => readFileSync(join(auditDir, f), 'utf8'))
+        .join('')
+    : '';
+  expect(auditBeforeOffline).not.toContain('"listener":"cli","event":"pause"');
+  expect(lines.join('\n')).toContain('Pairing: active');
+
+  // オフラインフォールバック
+  const downIpc = {
+    pause: async () => {
+      throw new BridgeNotRunningError();
+    },
+    resume: async () => {
+      throw new BridgeNotRunningError();
+    },
+    status: async () => {
+      throw new BridgeNotRunningError();
+    },
+  } as unknown as IpcClient;
+  lines = [];
+  expect(await runCli(['pause'], { ...io(), ipc: downIpc, probePort: async () => false })).toBe(0);
+  expect(openRuntime(home).state.isPaused()).toBe(true);
+  expect(lines.join('\n')).toContain('Pairing: inactive');
+  const auditAfterOffline = readdirSync(auditDir)
+    .map((f) => readFileSync(join(auditDir, f), 'utf8'))
+    .join('');
+  expect(auditAfterOffline).toContain('"listener":"cli","event":"pause"');
+  expect(loadConfigV2(home).schemaVersion).toBe(2);
 });

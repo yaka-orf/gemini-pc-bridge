@@ -1,86 +1,111 @@
 # Gemini PC Bridge
 
-Gemini（Web 版・スマホ版）の「タスク」やチャットから、この Windows PC を操作するための MCP サーバーです。
+[日本語 README](README.ja.md) | [Security Policy](SECURITY.md)
 
-- できること: PowerShell の実行、時間のかかるコマンドのバックグラウンド実行、ファイルの読み書き・検索、ローカル SQLite の読み取り専用クエリ、プロセス・ポート・Git の確認。
-- 変更を伴う操作では、Gemini 側で毎回確認画面が出ます。
-- 認証情報の置き場所（SSH 鍵、トークン、ブラウザのプロファイル、`.env` など）は、読み取りツールでは読めません。
-  - 読み取りツールで開けるのは `C:\…` のようなローカルドライブのパスだけです（`\\server\share` などの共有パスは開けません）。
-- 通信はすべて Tailscale を通ります。
-  - Gemini のサーバーからの通信は、Funnel で 8443 番に届きます。
-  - 人が接続を許可する画面と管理画面は、tailnet 内だけの 9443 番にあります。
-- ブリッジ自身は `127.0.0.1` でだけ待ち受けます。
+A local Model Context Protocol (MCP) bridge that lets Gemini (Web & Mobile) safely inspect and operate your personal Windows PC over HTTPS with OAuth 2.1 + PKCE.
 
-設計の詳細は [docs/superpowers/specs/2026-12-06-gemini-pc-bridge-design.md](docs/superpowers/specs/2026-12-06-gemini-pc-bridge-design.md) を参照してください。
+## Key Features
 
-## 準備
+- **Loopback-Only Listener Separation**: Always binds exclusively to `127.0.0.1`, separating the public listener (default `:18443`) from the local admin/IPC listener (default `:18444`).
+- **Two Exposure Modes**:
+  - `public-https`: Works behind Cloudflare Tunnel, Caddy, nginx, or any HTTPS tunnel/reverse proxy. `/admin` stays local-only, and `/authorize` opens only on demand via `gemini-pc-bridge pair` with a 120-bit one-time pairing code.
+  - `tailscale`: Uses Tailscale Funnel for the public listener (6 routes) and Tailscale Serve for the tailnet-only `/authorize` and `/admin` UI.
+- **Least-Privilege Defaults (v2)**:
+  - Defaults to `workspace-only` + `files-only` (file read/write strictly inside registered workspaces; PowerShell disabled).
+  - Opt in to `full` (PowerShell & background jobs) or `full-pc` explicitly when needed.
+- **Defense in Depth**: Blocks reads and writes to sensitive credentials (SSH keys, browser profiles, cloud credentials, `.env`, `*.kdbx`, `*.tfvars`, `*.jks`, `*.keystore`, `*.p8`, `credentials.json`, and sensitive files in `dataDir`), with full JSONL audit logging.
 
-1. ビルドする。
+## Architecture
 
-   ```powershell
-   npm ci
-   npm run build
-   ```
+```text
+[public-https mode]
+Gemini Web ──HTTPS──▶ Cloudflare Tunnel / Caddy / nginx ──▶ 127.0.0.1:18443 (MCP, OAuth, /authorize [pair only])
+Owner Browser / CLI ───────────────────────────────────────▶ 127.0.0.1:18444 (/admin, /internal/*)
 
-2. **ご自身で**初期設定を実行する。クライアント ID とシークレットはこの画面に一度だけ表示されるので、控えてください。
+[tailscale mode]
+Gemini Web ──HTTPS──▶ Tailscale Funnel (:8443) ───────────▶ 127.0.0.1:18443 (MCP & OAuth only, 6 routes)
+Owner Device ──tailnet▶ Tailscale Serve (:9443) ──────────▶ 127.0.0.1:18444 (/authorize, /admin)
+```
 
-   ```powershell
-   npm run cli -- setup
-   ```
+## Requirements
 
-   設定は `C:\GeminiPcBridgeData` に保存されます。このフォルダーは本人と SYSTEM だけが読めるように権限を絞ります。
+- Windows 10 / 11
+- Node.js v26+
+- Optional: `ripgrep` (`rg`) for faster `search_files`
 
-3. ブリッジを起動する（動作確認用。常駐させる場合は手順 5）。
-
-   ```powershell
-   npm start
-   ```
-
-4. Tailscale で公開する。初めてのときは、Funnel の許可を求める案内が出るので、Tailscale の管理画面で許可します。
-
-   ```powershell
-   .\scripts\expose.ps1
-   ```
-
-5. ログオン時に自動で起動するよう登録する（管理者権限は不要）。
-
-   ```powershell
-   .\scripts\install-task.ps1
-   ```
-
-6. Gemini Web 版で、カスタマイズ → 連携サービス → ＋カスタム を開き、次を入力して登録する。
-   - MCP サーバーの URL: `https://<この PC の名前>.<tailnet>.ts.net:8443/mcp`
-   - その他の設定 → クライアント ID / クライアント シークレット: 手順 2 で控えた値
-
-7. 同意画面（`https://<この PC>:9443/authorize`）が開いたら「許可する」を押す。tailnet に参加している端末のブラウザでしか開けません。スマホの場合は、Tailscale アプリをオンにしておいてください。
-
-## 止め方
-
-- 管理画面 `https://<この PC>:9443/admin`（tailnet 内）で「一時停止」「すべての接続を失効させる」を押す。
-- コマンドでも同じ操作ができる。
-
-  ```powershell
-  npm run cli -- pause
-  npm run cli -- resume
-  npm run cli -- revoke-all
-  npm run cli -- status
-  ```
-
-- 公開そのものをやめる場合: `.\scripts\expose.ps1 -Off`
-- 自動起動をやめる場合: `.\scripts\install-task.ps1 -Uninstall`
-- 一時的に止める場合: `Disable-ScheduledTask GeminiPcBridge` のあと `Stop-ScheduledTask GeminiPcBridge`（再開は `Enable-ScheduledTask GeminiPcBridge`）。自動起動は 1 分ごとに起動を試みるので、`Stop-ScheduledTask` だけでは 1 分以内に再び起動します。
-- シークレットを作り直す場合（全接続が失効します）: `npm run cli -- setup --rotate-secret`
-
-## 記録
-
-- 操作の記録: `C:\GeminiPcBridgeData\audit\YYYY-MM-DD.jsonl`。すべてのツール呼び出し・トークン発行・同意を残します。トークンやシークレットの値は記録しません。
-- 起動ログ: `C:\GeminiPcBridgeData\bridge.log`
-- バックグラウンドジョブの出力: `C:\GeminiPcBridgeData\jobs\<id>.log`。7 日で削除します。
-
-## 開発
+## Quick Start
 
 ```powershell
-npm test
+npm ci
+npm run build
+node dist\cli.js init
+```
+
+The interactive wizard configures your language (`en`/`ja`), exposure mode, public HTTPS URL, workspaces, tool profile, and local ports, then prints your Client ID and one-time Client Secret.
+
+### 1. `public-https` Setup (Cloudflare Tunnel / Caddy / nginx)
+
+1. Point your HTTPS tunnel or reverse proxy **only to the public port** (default `http://127.0.0.1:18443`) for your public URL (e.g., `https://bridge.example.com`).
+   - **Important**: Never expose the admin port (default `18444`) to the public internet.
+2. Start the bridge:
+   ```powershell
+   node dist\cli.js serve
+   ```
+3. Verify your configuration and exposure:
+   ```powershell
+   node dist\cli.js doctor
+   ```
+4. When connecting Gemini, open a temporary pairing window on your PC (default 10 min, max 30 min):
+   ```powershell
+   node dist\cli.js pair 10
+   ```
+5. Register `https://bridge.example.com/mcp`, Client ID, and Client Secret in Gemini Web (**Settings → Connected apps / Extensions → Custom MCP**), then enter the 24-character pairing code on the consent screen.
+6. Open `http://127.0.0.1:18444/admin` locally to monitor activity, pause/resume, or revoke connections.
+
+### 2. `tailscale` Setup
+
+1. Configure Tailscale Funnel (`:8443` → `127.0.0.1:18443`) and Tailscale Serve (`:9443` → `127.0.0.1:18444`), e.g. with `.\scripts\expose.ps1`.
+2. Start the bridge (`node dist\cli.js serve`) and run `node dist\cli.js doctor` to verify the admin port is not exposed via Funnel.
+3. Register `https://<node>.<tailnet>.ts.net:8443/mcp` in Gemini Web and approve the consent prompt over your tailnet (`https://<node>.<tailnet>.ts.net:9443/authorize`).
+
+### 3. Background Autostart (Windows Task Scheduler, No Admin Required)
+
+```powershell
+.\scripts\install-task.ps1
+# Or with a custom data directory:
+.\scripts\install-task.ps1 -DataDir "D:\BridgeData"
+# To uninstall:
+.\scripts\install-task.ps1 -Uninstall
+```
+
+## CLI Commands
+
+| Command | Description |
+|---|---|
+| `init` | Interactive setup wizard (creates v2 `config.json`) |
+| `serve [--data-dir <path>]` | Run the bridge in the foreground |
+| `doctor` | 7-point diagnostics (Node, config, ACL, ports, metadata, exposure, `rg`) |
+| `pair [minutes]` | Open `public-https` `/authorize` with a 120-bit pairing code (1–30 min) |
+| `status` / `pause` / `resume` | Inspect status, or pause/resume all tool calls |
+| `connections` / `revoke <id>` / `revoke-all` | List or revoke active OAuth connections |
+| `workspace list\|add\|remove` | Manage registered workspaces |
+| `migrate` | Back up v1 `config.json` to `config.json.v1.bak` and convert to v2 |
+
+## Known Gemini Web Constraints (Observed)
+
+- **60-second tool timeout**: Gemini Web enforces a ~60 s timeout per MCP tool call. Use `start_job` (`waitSec: 50`) and `get_job` for longer commands.
+- **Inline images not rendered**: Image content returned by MCP tools may not render inline in Gemini Web; pair visual checks with text summaries.
+- **New chat required after tool resync**: After changing `toolProfile` or re-authorizing, start a new Gemini chat for updated tool definitions to take effect.
+- **Explicit `@` mention in Gemini Tasks**: Prefix task prompts with `@<your connection name>` to ensure Gemini invokes the bridge reliably.
+
+## Development
+
+```powershell
 npm run typecheck
 npm run build
+npm test
 ```
+
+## License
+
+[MIT License](LICENSE)
