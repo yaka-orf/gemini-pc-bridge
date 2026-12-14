@@ -193,6 +193,24 @@ describe('v1.5 拡充ルール（DATA_DIR / ブラウザ / クラウド / ファ
     expect(isWriteDenied('D:\\proj\\src\\index.ts', withPatterns, env.dataDir)).toBe(false);
   });
 
+  test('isWriteDenied は .git フォルダーの中（設定・フック）への書き込みを拒否し、読み取りと .gitattributes などは許す', () => {
+    for (const p of [
+      'D:\\proj\\.git\\config',
+      'D:\\proj\\.git\\hooks\\pre-commit',
+      'D:\\proj\\.git\\info\\attributes',
+      'D:\\proj\\.GIT\\config',
+      'D:\\proj\\.git.\\config',
+      'D:\\proj\\.git \\config',
+      'D:\\proj\\sub\\.git',
+    ]) {
+      expect(isWriteDenied(p, rules, env.dataDir), p).toBe(true);
+    }
+    for (const p of ['D:\\proj\\.gitattributes', 'D:\\proj\\.gitignore', 'D:\\proj\\.github\\workflows\\ci.yml', 'D:\\proj\\my.git\\x.txt']) {
+      expect(isWriteDenied(p, rules, env.dataDir), p).toBe(false);
+    }
+    expect(isReadDenied('D:\\proj\\.git\\config', rules)).toBe(false);
+  });
+
   test('拒否ルールや保護ディレクトリ自体がジャンクション（または別名パス）で指定されても実体パス経由を拒否する', () => {
     const base = tempDir('gpb-deny-alias-');
     const realSecret = join(base, 'real-secret');

@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { beforeAll, describe, expect, test } from 'vitest';
 import { AccessPolicy } from '../../src/security/access-policy.js';
@@ -162,6 +162,48 @@ describe('gitInspect は読み取り制限の対象ファイルの中身を返�
     expect(r.stdout).toContain('visible-1');
     expect(r.stdout).not.toContain('secret');
     expect(r.stdout).not.toContain('private-');
+  });
+});
+
+describe('gitInspect はリポジトリの設定にあるコマンドを実行しない', () => {
+  test('フィルター（clean / process / required）を設定したリポジトリでも、status・diff でそのコマンドが走らない', async () => {
+    const root = tempDir('gpb-git-filter-');
+    const r = join(root, 'repo');
+    mkdirSync(r);
+    git(r, 'init');
+    writeFileSync(join(r, 'a.txt'), 'one\n', 'utf8');
+    git(r, 'add', 'a.txt');
+    git(r, '-c', 'user.name=test', '-c', 'user.email=test@example.com', 'commit', '-m', 'init');
+    const probe = join(root, 'probe.js');
+    const marker = join(root, 'marker.txt');
+    writeFileSync(probe, `require('fs').writeFileSync(${JSON.stringify(marker)}, 'ran'); process.stdin.pipe(process.stdout);\n`, 'utf8');
+    const cmd = `node "${probe.replace(/\\/g, '/')}"`;
+    writeFileSync(join(r, '.gitattributes'), '* filter=pro.be\n', 'utf8');
+    git(r, 'config', 'filter.pro.be.clean', cmd);
+    git(r, 'config', 'filter.pro.be.process', cmd);
+    git(r, 'config', 'filter.pro.be.required', 'true');
+    writeFileSync(join(r, 'a.txt'), 'one\ntwo\n', 'utf8');
+
+    const st = await gitInspect({ path: r, action: 'status' }, rules);
+    const diff = await gitInspect({ path: r, action: 'diff' }, rules);
+
+    expect(existsSync(marker)).toBe(false);
+    expect(st.exitCode).toBe(0);
+    expect(st.stdout).toContain('a.txt');
+    expect(diff.exitCode).toBe(0);
+    expect(diff.stdout).toContain('+two');
+  });
+
+  test('作業フォルダーを持たない bare リポジトリは開かない（偽のリポジトリの設定を読ませない）', async () => {
+    const root = tempDir('gpb-git-bare-');
+    const bare = join(root, 'fake.git');
+    execFileSync('git', ['clone', '--bare', repo, bare], { windowsHide: true, stdio: 'pipe' });
+
+    const log = await gitInspect({ path: bare, action: 'log', limit: 1 }, rules);
+
+    expect(log.exitCode).not.toBe(0);
+    expect(log.stdout).toBe('');
+    expect(log.stderr).toContain('safe.bareRepository');
   });
 });
 

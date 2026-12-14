@@ -168,11 +168,29 @@ function isNormalizedPathDenied(cand: string, rules: DenyRule[]): boolean {
   return false;
 }
 
-/** True when writing/editing `target` is blocked (all read-deny rules plus anything inside `dataDir`). */
+/**
+ * True when writing/editing `target` is blocked: all read-deny rules, anything inside `dataDir`, and
+ * anything inside a `.git` folder (or a `.git` file), whose config and hooks can make git run commands.
+ */
 export function isWriteDenied(target: string, rules: DenyRule[], dataDir: string): boolean {
   if (isReadDenied(target, rules)) return true;
   if (dataDir && isPathUnderDirs(target, [dataDir])) return true;
+  if (isInGitDir(target)) return true;
   return false;
+}
+
+/** Windows ignores trailing dots and spaces in a path segment, so `.git.` and `.git ` name the same folder. */
+function isGitSegment(segment: string): boolean {
+  return segment.replace(/[. ]+$/, '') === '.git';
+}
+
+function isInGitDir(target: string): boolean {
+  const local = toLocalDrivePath(target);
+  if (local === null) return true;
+  const candidates = [normalize(local)];
+  const real = realPathOf(local);
+  if (real) candidates.push(normalize(real));
+  return candidates.some((c) => c.split(sep).some(isGitSegment));
 }
 
 /** Validates that `target` is an explicit absolute local drive path and returns the normalized path. */

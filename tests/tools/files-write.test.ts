@@ -369,6 +369,33 @@ describe('AccessPolicy 連携と shellEnabled: false エラー文言', () => {
     await expect(writeTextFile({ path: join(ws, 'vault.kdbx'), content: 'x', mode: 'overwrite', accessPolicy: policy })).rejects.toBeInstanceOf(DeniedError);
   });
 
+  test('AccessPolicy はワークスペース内でも .git フォルダーへの書き込み・編集を拒否する（Git 設定経由のコマンド実行を防ぐ）', async () => {
+    const root = tempDir('gpb-wgit-');
+    const ws = join(root, 'ws');
+    mkdirSync(join(ws, '.git'), { recursive: true });
+    writeFileSync(join(ws, '.git', 'config'), '[core]\n', 'utf8');
+    const env = { home: join(root, 'h'), appData: join(root, 'a'), localAppData: join(root, 'l'), dataDir: join(root, 'data') };
+    const cfg = makeConfigV2(env.dataDir, { workspaces: [{ name: 'ws', path: ws }] });
+    const policy = new AccessPolicy(() => cfg, env);
+
+    await expect(
+      writeTextFile({ path: join(ws, '.git', 'config'), content: '[filter "x"]\n', mode: 'append', accessPolicy: policy }),
+    ).rejects.toBeInstanceOf(DeniedError);
+    await expect(
+      writeTextFile({ path: join(ws, '.git', 'hooks', 'pre-commit'), content: 'x', mode: 'create', accessPolicy: policy }),
+    ).rejects.toBeInstanceOf(DeniedError);
+    await expect(
+      editTextFile({ path: join(ws, '.git', 'config'), oldText: '[core]', newText: '[core]\n\tfsmonitor = x', accessPolicy: policy }),
+    ).rejects.toBeInstanceOf(DeniedError);
+    await expect(
+      writeTextFiles({ files: [{ path: join(ws, 'ok.txt'), content: 'ok', mode: 'create' }, { path: join(ws, '.git', 'x'), content: 'x', mode: 'create' }], accessPolicy: policy }),
+    ).rejects.toBeInstanceOf(DeniedError);
+    expect(existsSync(join(ws, 'ok.txt'))).toBe(false);
+    expect(readFileSync(join(ws, '.git', 'config'), 'utf8')).toBe('[core]\n');
+
+    await expect(writeTextFile({ path: join(ws, '.gitattributes'), content: '* text=auto\n', mode: 'create', accessPolicy: policy })).resolves.toBeTruthy();
+  });
+
   test('shellEnabled: false のとき、サイズ超過・非 UTF-8 エラーに use run_powershell が含まれない', async () => {
     const dir = tempDir('gpb-noshell-');
     const sjis = join(dir, 'sjis.txt');

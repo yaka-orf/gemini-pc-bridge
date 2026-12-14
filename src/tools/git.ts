@@ -29,8 +29,21 @@ export interface GitInspectResult {
 
 const SAFE_GIT_REF = /^[A-Za-z0-9._/~^:@{}\-]+$/;
 
-// リポジトリの設定で外部プログラムが動かないようにする（fsmonitor・pager・外部 diff・textconv）。
-const BASE_ARGS = ['-c', 'core.fsmonitor=false', '-c', 'core.pager=cat', '-c', 'core.quotePath=false'];
+// リポジトリの設定で外部プログラムが動かないようにする（fsmonitor・pager・署名検証・外部 diff・textconv）。
+// 作業フォルダーのない bare リポジトリは、明示しない限り開かない（ファイルだけで作れる偽のリポジトリを読ませない）。
+// フィルター（clean / smudge / process）は名前ごとに filterOverrides で無効にする。
+const BASE_ARGS = [
+  '-c',
+  'core.fsmonitor=false',
+  '-c',
+  'core.pager=cat',
+  '-c',
+  'core.quotePath=false',
+  '-c',
+  'log.showSignature=false',
+  '-c',
+  'safe.bareRepository=explicit',
+];
 const DIFF_SAFETY = ['--no-ext-diff', '--no-textconv'];
 
 interface GitRun {
@@ -47,6 +60,8 @@ function formatTimeoutError(action: GitAction, timeoutMs: number): Error {
   const sec = timeoutMs >= 1000 ? `${Math.round(timeoutMs / 1000)}s` : `${timeoutMs}ms`;
   return new Error(`git ${action} timed out after ${sec}`);
 }
+
+type Git = (args: string[], maxChars: number) => Promise<GitRun>;
 
 function runGit(args: string[], cwd: string, maxChars: number, remainingMs: number, timeoutError: () => Error): Promise<GitRun> {
   if (remainingMs <= 0) return Promise.reject(timeoutError());
@@ -122,8 +137,24 @@ function checkRefPaths(ref: string, repoPath: string, topLevel: string, policy: 
   }
 }
 
-async function objectType(spec: string, cwd: string, remainingMs: () => number, timeoutError: () => Error): Promise<string | undefined> {
-  const r = await runGit(['cat-file', '-t', `${spec}^{}`], cwd, 1000, remainingMs(), timeoutError);
+/**
+ * Every filter driver defined in any config git reads here, switched off for the command line:
+ * a clean/process filter is a command that git status and git diff run on working-tree files.
+ */
+async function filterOverrides(cwd: string, remainingMs: () => number, timeoutError: () => Error): Promise<string[]> {
+  const r = await runGit(['config', '-z', '--name-only', '--get-regexp', '^filter\\.'], cwd, 1_000_000, remainingMs(), timeoutError);
+  if (r.exitCode !== 0) return [];
+  if (r.truncated) throw new Error('too many git filter settings to disable');
+  const names = new Set<string>();
+  for (const key of r.stdout.split('\0')) {
+    const lastDot = key.lastIndexOf('.');
+    if (key.startsWith('filter.') && lastDot > 'filter.'.length) names.add(key.slice('filter.'.length, lastDot));
+  }
+  return [...names].flatMap((n) => ['-c', `filter.${n}.clean=`, '-c', `filter.${n}.smudge=`, '-c', `filter.${n}.process=`, '-c', `filter.${n}.required=false`]);
+}
+
+async function objectType(spec: string, run: Git): Promise<string | undefined> {
+  const r = await run(['cat-file', '-t', `${spec}^{}`], 1000);
   return r.exitCode === 0 ? r.stdout.trim() : undefined;
 }
 
@@ -131,25 +162,18 @@ async function objectType(spec: string, cwd: string, remainingMs: () => number, 
  * ブロブ（ファイルの中身）を ID で直接指すことは許さない。
  * rev:path の形なら checkRefPaths で確認済みなので通す。
  */
-async function rejectBareBlobs(ref: string, cwd: string, remainingMs: () => number, timeoutError: () => Error): Promise<void> {
+async function rejectBareBlobs(ref: string, run: Git): Promise<void> {
   for (const part of refParts(ref)) {
     if (part.includes(':')) continue;
-    if ((await objectType(part, cwd, remainingMs, timeoutError)) === 'blob') {
+    if ((await objectType(part, run)) === 'blob') {
       throw new Error('git_inspect does not show a blob by object id; use rev:path instead');
     }
   }
 }
 
 /** 読み取り制限に当たるファイルを、出力から外すための除外パススペックを作る。 */
-async function deniedExcludes(
-  listArgs: string[],
-  cwd: string,
-  topLevel: string,
-  policy: AccessPolicy,
-  remainingMs: () => number,
-  timeoutError: () => Error,
-): Promise<string[]> {
-  const r = await runGit(listArgs, cwd, 5_000_000, remainingMs(), timeoutError);
+async function deniedExcludes(listArgs: string[], run: Git, topLevel: string, policy: AccessPolicy): Promise<string[]> {
+  const r = await run(listArgs, 5_000_000);
   if (r.exitCode !== 0) return [];
   if (r.truncated) throw new Error('too many changed files to check against the read restrictions');
   const names = new Set(r.stdout.split('\0').filter((n) => n.length > 0));
@@ -190,9 +214,11 @@ export async function gitInspect(o: GitInspectOptions, guard: PathGuard): Promis
     topLevel = resolve(top.stdout.trim());
     policy.assertReadAllowed(topLevel);
   }
+  const overrides = await filterOverrides(repoPath, remainingMs, timeoutError);
+  const run: Git = (args, max) => runGit([...overrides, ...args], repoPath, max, remainingMs(), timeoutError);
   if (o.ref) {
     checkRefPaths(o.ref, repoPath, topLevel, policy);
-    await rejectBareBlobs(o.ref, repoPath, remainingMs, timeoutError);
+    await rejectBareBlobs(o.ref, run);
   }
 
   const pathspec = paths ?? [];
@@ -205,11 +231,9 @@ export async function gitInspect(o: GitInspectOptions, guard: PathGuard): Promis
       const revs = [...(o.staged ? ['--cached'] : []), ...(o.ref ? [o.ref] : [])];
       const excludes = await deniedExcludes(
         ['diff', ...DIFF_SAFETY, '--name-only', '--no-renames', '-z', ...revs, '--', ...pathspec],
-        repoPath,
+        run,
         topLevel,
         policy,
-        remainingMs,
-        timeoutError,
       );
       args.push('diff', ...DIFF_SAFETY, ...revs);
       if (o.stat) args.push('--stat');
@@ -229,14 +253,12 @@ export async function gitInspect(o: GitInspectOptions, guard: PathGuard): Promis
     case 'show': {
       const ref = o.ref ?? 'HEAD';
       let excludes: string[] = [];
-      if ((await objectType(ref, repoPath, remainingMs, timeoutError)) === 'commit') {
+      if ((await objectType(ref, run)) === 'commit') {
         excludes = await deniedExcludes(
           ['show', ...DIFF_SAFETY, '--name-only', '--no-renames', '-z', '--format=', ref, '--', ...pathspec],
-          repoPath,
+          run,
           topLevel,
           policy,
-          remainingMs,
-          timeoutError,
         );
       }
       args.push('show', ...DIFF_SAFETY);
@@ -247,6 +269,6 @@ export async function gitInspect(o: GitInspectOptions, guard: PathGuard): Promis
     }
   }
 
-  const r = await runGit(args, repoPath, maxChars, remainingMs(), timeoutError);
+  const r = await run(args, maxChars);
   return { action: o.action, path: repoPath, ...r };
 }
