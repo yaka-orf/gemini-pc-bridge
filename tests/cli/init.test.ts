@@ -291,6 +291,9 @@ describe('init --non-interactive', () => {
     ['未知のオプション', ['--non-interactive', ...URL_OK, '--workspace', WS, '--foo'], ['--foo']],
     ['--mode の重複', ['--non-interactive', '--mode', 'tailscale', '--mode', 'public-https', ...URL_OK, '--workspace', WS], ['--mode']],
     ['--non-interactive なしのオプション', [...URL_OK, '--workspace', WS], ['--non-interactive']],
+    ['--workspace の値が空（カレントフォルダーを登録しない）', ['--non-interactive', ...URL_OK, '--workspace', ''], ['--workspace requires a value']],
+    ['--workspace の値が空白だけ', ['--non-interactive', ...URL_OK, '--workspace', WS, '--workspace', '   '], ['--workspace requires a value']],
+    ['--tailscale-login の値が空', ['--non-interactive', '--mode', 'tailscale', '--public-url', 'https://pc.t.ts.net:8443', '--admin-url', 'https://pc.t.ts.net:9443', '--tailscale-login', ' ', '--workspace', WS], ['--tailscale-login requires a value']],
   ])('入力エラー（%s）は exit 2 で、まとめて報告し、何も書かない', async (_name, rawArgs, expected) => {
     const ws = makeWs();
     const r = await runNI(rawArgs.map((a) => (a === WS ? ws : a)));
@@ -298,6 +301,18 @@ describe('init --non-interactive', () => {
     expect(r.code).toBe(2);
     for (const s of expected) expect(r.out).toContain(s);
     expect(existsSync(r.dataDir)).toBe(false);
+  });
+
+  test('値の前後の空白は対話式と同じく取り除く', async () => {
+    const ws = makeWs('my-project');
+    const r = await runNI(['--non-interactive', '--public-url', ' https://bridge.example.com ', '--workspace', `  ${ws}  `, '--profile', ' read-only ']);
+
+    expect(r.code).toBe(0);
+    const cfg = loadConfigV2(r.dataDir);
+    expect(cfg.exposure).toMatchObject({ publicBaseUrl: 'https://bridge.example.com' });
+    expect(cfg.workspaces).toEqual([{ name: 'my-project', path: ws }]);
+    expect(cfg.security.toolProfile).toBe('read-only');
+    expect(r.out).toContain('MCP Server URL: https://bridge.example.com/mcp');
   });
 
   test('使用中のポートは exit 2 で何も書かない', async () => {

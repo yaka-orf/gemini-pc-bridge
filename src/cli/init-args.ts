@@ -82,12 +82,20 @@ export function parseInitArgs(args: string[], detectedLocale: Locale): ParsedIni
       continue;
     }
     seen.add(a);
-    const v = args[i + 1];
-    if (v === undefined || v.startsWith('--')) {
-      errors.push(msg(`${a} の値がありません。`, `${a} requires a value.`));
+    const raw = args[i + 1];
+    const missing = msg(`${a} の値がありません。`, `${a} requires a value.`);
+    if (raw === undefined || raw.startsWith('--')) {
+      errors.push(missing);
       continue;
     }
     i++;
+    // Trim like the wizard does. An empty value must never fall back to a default:
+    // resolve('') would register the current folder as a workspace.
+    const v = raw.trim();
+    if (v === '') {
+      errors.push(missing);
+      continue;
+    }
     const list = values.get(a) ?? [];
     if (list.length > 0 && !REPEATABLE.has(a)) {
       errors.push(msg(`${a} が複数回指定されています。`, `${a} was given more than once.`));
